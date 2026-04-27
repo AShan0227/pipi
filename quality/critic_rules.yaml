@@ -1,0 +1,41 @@
+# Critic agent 的硬规则（在 LLM 评分之外）
+hard_rules:
+  - id: forbidden_phrases
+    description: 禁用语
+    phrases:
+      - "今天我们来聊"
+      - "大家好"
+      - "家人们"
+      - "宝子们"
+      - "绝绝子"
+      - "记得点赞关注"
+    severity: warn
+
+  - id: hook_length
+    description: 钩子段不能超过 4 秒
+    max_duration_seconds: 4.0
+    severity: error
+
+  - id: max_segment
+    description: 单段不能超过 25 秒
+    max_duration_seconds: 25.0
+    severity: warn
+
+  - id: min_segments
+    description: 段数太少会缺乏节奏
+    min_count: 8
+    severity: warn
+
+soft_targets:
+  hook_3s_score: 0.7
+  pacing_variance: 0.6
+  caption_density_per_min: 30
+  sfx_per_min: 8
+  ab_variant_count: 2
+
+quality_gate:
+  required_pass:
+    - tech_quality >= 0.7
+    - compliance >= 0.9
+  required_warn:
+    - hook_3s >= 0.6

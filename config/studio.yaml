@@ -1,0 +1,108 @@
+# Pipi 工作室全局配置
+project: Pipi
+data_dir: ./data
+runs_dir: ./data/runs
+cache_dir: ./data/cache
+
+# Agent 模型选择
+llm:
+  primary: claude-opus-4-7        # 决策、编剧、批判
+  fast: claude-haiku-4-5-20251001 # 简单分类/打分
+  fallback: deepseek-chat
+  thinking_enabled: true
+
+# 默认输出格式
+output:
+  default_aspect: portrait        # portrait | landscape
+  default_length_seconds: 180
+  default_resolution:
+    portrait: [1080, 1920]
+    landscape: [1920, 1080]
+  default_fps: 30
+  default_codec: libx264
+  default_bitrate: "8M"
+
+# 默认表达模式
+expression:
+  default_mode: single            # single | duo | roundtable
+  default_voice: edge_zh_male     # 默认 fallback，本地装好后切 indextts
+  enable_persona_plex: false      # Phase 2 启用
+
+# Pipeline 行为
+pipeline:
+  human_in_loop: false            # 默认自治；交互模式由 CLI 参数开
+  checkpoints:                    # 自治模式下也可选择卡点
+    - script_draft
+    - hook_engineered
+    - storyboard
+    - final_video
+  retry_on_fail: 2
+  parallel_videos: 1              # 一次跑几条视频
+
+# 信息源开关
+sources:
+  hackernews:
+    enabled: true
+    score_threshold: 100
+  arxiv:
+    enabled: true
+    categories: [cs.AI, cs.CL, cs.LG, cs.CV]
+    max_per_day: 30
+  github_trending:
+    enabled: true
+    languages: ["", "Python", "TypeScript"]
+  reddit:
+    enabled: true
+    subreddits: [MachineLearning, singularity, OpenAI, LocalLLaMA, ClaudeAI]
+  rss:
+    enabled: true
+    feeds_file: ./config/rss_feeds.yaml
+  youtube:
+    enabled: true
+    channels_file: ./config/youtube_channels.yaml
+  twitter:
+    enabled: false               # 需要 twscrape 配置后开启
+    handles_file: ./config/x_handles.yaml
+  crunchbase:
+    enabled: false               # 需要 API key
+  wechat:
+    enabled: false               # 需要 RSSHub 实例
+
+# 选题策略
+selection:
+  topics_per_run: 3              # 一次输出几个候选选题
+  min_freshness_hours: 24        # 多新算新
+  duplication_window_days: 7     # 多久内不重复
+  weights:                       # 各维度评分权重
+    novelty: 0.30
+    impact: 0.25
+    controversy: 0.20
+    info_density: 0.15
+    fun_potential: 0.10
+
+# 视频生成 quota pool
+video_gen_pool:
+  prefer_local: true
+  api_priority:                   # 按价格/质量排序
+    - happyhorse                  # 阿里全球第一
+    - kling                       # Kuaishou
+    - vidu                        # Vidu
+    - hailuo                      # MiniMax
+    - seedance                    # 兜底
+  max_calls_per_run: 5
+  max_yuan_per_run: 5
+
+# 受众预测
+audience_simulation:
+  enabled: true
+  personas_file: ./config/personas.yaml
+  iterations: 2                   # 编剧-观众-埋点 来回多少轮
+
+# 发布
+publishing:
+  default_platforms: [douyin]
+  schedule:
+    douyin:
+      time: "20:00"               # 黄金时段
+      timezone: Asia/Shanghai
+  auto_publish: false             # 默认草稿 + 提醒人工确认

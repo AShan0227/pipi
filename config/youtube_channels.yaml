@@ -1,0 +1,37 @@
+# YouTube AI 频道关注列表 - 用 yt-dlp 抓最新视频
+channels:
+  - handle: "@AIExplained-Official"
+    style: deep_dive
+    weight: 1.0
+
+  - handle: "@matthew_berman"
+    style: tutorial
+    weight: 0.9
+
+  - handle: "@WesRothMoney"
+    style: news
+    weight: 0.9
+
+  - handle: "@TwoMinutePapers"
+    style: research
+    weight: 0.8
+
+  - handle: "@Fireship"
+    style: short_pace
+    weight: 0.9
+
+  - handle: "@bycloudAI"
+    style: paper_news
+    weight: 0.8
+
+  - handle: "@TheAiGrid"
+    style: news
+    weight: 0.7
+
+  - handle: "@AISearch"
+    style: news
+    weight: 0.7
+
+  - handle: "@aidocmaker"
+    style: tools
+    weight: 0.6

@@ -1,0 +1,51 @@
+# RSS 订阅源
+feeds:
+  - name: "OpenAI Blog"
+    url: "https://openai.com/blog/rss.xml"
+    category: company_official
+    weight: 1.0
+
+  - name: "Anthropic News"
+    url: "https://www.anthropic.com/news/rss.xml"
+    category: company_official
+    weight: 1.0
+
+  - name: "Google DeepMind"
+    url: "https://deepmind.google/blog/rss.xml"
+    category: company_official
+    weight: 1.0
+
+  - name: "Hugging Face Blog"
+    url: "https://huggingface.co/blog/feed.xml"
+    category: community
+    weight: 0.9
+
+  - name: "Hacker News - AI"
+    url: "https://hnrss.org/newest?q=AI+OR+LLM+OR+GPT&points=100"
+    category: aggregator
+    weight: 0.8
+
+  - name: "Import AI"
+    url: "https://importai.substack.com/feed"
+    category: newsletter
+    weight: 0.9
+
+  - name: "TLDR AI"
+    url: "https://tldr.tech/api/rss/ai"
+    category: newsletter
+    weight: 0.8
+
+  - name: "AlphaSignal"
+    url: "https://alphasignal.ai/rss"
+    category: newsletter
+    weight: 0.8
+
+  - name: "Lex Fridman Podcast"
+    url: "https://lexfridman.com/feed/podcast/"
+    category: podcast
+    weight: 0.7
+
+  - name: "MIT News - AI"
+    url: "https://news.mit.edu/rss/topic/artificial-intelligence2"
+    category: research
+    weight: 0.7

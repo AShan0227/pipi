@@ -1,0 +1,119 @@
+# Pipi 频道 DNA - 所有 agent 决策都参考这里
+project: Pipi
+channel_name: "Pipi"
+tagline: "AI 圈最懂八卦的技术宅"
+description: |
+  覆盖 AI 资讯、产品、技术、八卦、融资、争议。
+  理性犀利但不端着，黑话必翻译，外行也能跟上。
+  风格：国外 AI 频道节奏 × 日韩综艺语言。
+
+audience:
+  core: 0.20                      # AI 从业者/开发者
+  middle: 0.35                    # PM/创业者/科技爱好者
+  outer: 0.45                     # 学生/普通人/AI 好奇者
+  notes: |
+    外围占比最高 - 黑话必须翻译成大白话+生活类比，
+    技术党在评论区科普是我们要的，不是稿子里塞代码。
+
+content_formula:                  # 每条视频内容比例
+  info: 0.35
+  fun: 0.25
+  opinion: 0.25
+  utility: 0.15
+
+tone:
+  - 理性犀利但不端着
+  - 节奏狂飙
+  - 黑话必翻译
+  - 有梗有 take 有干货
+  - 不端架子，敢吐槽
+
+length:
+  douyin: 180                     # 3 分钟主战场
+  douyin_short: 75                # 引流钩子版
+  bilibili: 360
+  youtube_short: 60
+
+content_mix:                      # 每周题材分布
+  model_release: 0.25
+  product_review: 0.20
+  industry_drama: 0.15
+  funding: 0.10
+  research_paper: 0.10
+  community_trends: 0.10
+  controversy: 0.10
+
+visual_inspiration:
+  foreign_ai:
+    - "Fireship 100s 高密度"
+    - "Wes Roth BREAKING 爆点"
+    - "AI Explained 信息密度"
+    - "Two Minute Papers 个人 IP 口头禅"
+    - "Matthew Berman 实用主义"
+  japanese_korean_variety:
+    - "Running Man 字幕系统"
+    - "Gaki no Tsukai 反应镜头"
+    - "极限挑战 综艺音效"
+    - "无限挑战 picture-in-picture 吐槽"
+
+dialogue_modes:
+  - single
+  - duo
+  - roundtable
+default_mode: single
+
+duo_personas:
+  A:
+    id: old_p
+    display_name: "老 P"
+    color: "#2DD4BF"              # 青色
+    voice_profile: voice_male_low_steady
+    persona: "技术理性派 - 数据派、稳、爱抠细节、偶尔冷幽默"
+    speech_quirks: ["其实数据上...", "我换个角度", "等等，这事不太对"]
+  B:
+    id: xiao_pi
+    display_name: "小皮"
+    color: "#FBBF24"              # 黄色
+    voice_profile: voice_male_high_fast
+    persona: "质疑吐槽派 - 节奏快、爱抛反问、爱讲梗、敢吐槽"
+    speech_quirks: ["啊？", "这就过分了", "我先不管那么多", "但是！"]
+
+visual_brand:
+  colors:
+    primary: "#FF3B30"            # 抖音红
+    accent: "#FFD60A"             # 高亮黄
+    text: "#FFFFFF"
+    bg_dark: "#0A0A0A"
+    speaker_a: "#2DD4BF"
+    speaker_b: "#FBBF24"
+    danger: "#FF3B30"
+    success: "#30D158"
+  fonts:
+    title: "得意黑"
+    body: "Source Han Sans"
+    code: "JetBrains Mono"
+  caption_system: variety_show
+  watermark: "@Pipi"
+
+assets:
+  intro_template: ./style/intros/quick_punch.tsx
+  outro_template: ./style/outros/cliffhanger.tsx
+  brand_sfx:
+    intro: ./audio/sfx/transitions/intro_whoosh.mp3
+    outro: ./audio/sfx/transitions/outro_ding.mp3
+  default_bgm_mood: ["energetic", "tech", "uplifting"]
+
+cost_policy:
+  prefer_local: true
+  api_when:
+    - 本地质量明显不足
+    - 本地速度严重拖慢
+    - 免费 API 额度可用
+  budget_per_video_yuan: 5
+
+quality_targets:
+  hook_3s_strength: 0.7           # 0-1 评分目标
+  pacing_variance: 0.6            # 节奏变化要够大
+  caption_density_per_min: 30     # 每分钟字幕条数
+  sfx_per_min: 8                  # 每分钟音效数 (综艺感)
+  ab_variant_count: 2             # 关键段落生成几个变体

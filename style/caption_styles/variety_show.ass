@@ -1,0 +1,17 @@
+[Script Info]
+; Pipi 综艺级字幕模板 - 参考样式（运行时由 rendering/subtitle.py 程式化生成）
+Title: Pipi Variety Show Captions
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,PingFang SC,72,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,1,0,0,0,100,100,0,0,1,4,2,2,40,40,120,1
+Style: OldP,PingFang SC,72,&H00BFD42D,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,4,2,2,40,40,120,1
+Style: XiaoPi,PingFang SC,72,&H0024BEFB,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,4,2,2,40,40,120,1
+Style: Fullscreen,PingFang SC,140,&H000AD6FF,&H00FFFFFF,&H002B3BFF,&H00000000,1,0,0,0,100,100,0,0,1,8,4,5,40,40,40,1
+Style: GoldenQuote,PingFang SC,96,&H000AD6FF,&H00FFFFFF,&H002B3BFF,&HE0000000,1,0,0,0,100,100,0,0,4,6,3,5,40,40,40,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text

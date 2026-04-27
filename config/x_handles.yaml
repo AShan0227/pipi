@@ -1,0 +1,53 @@
+# X (Twitter) 关注列表 - twscrape 用
+# 分组：研究员 / 创业者 / 投资人 / 媒体 / 社区
+groups:
+  researchers:
+    weight: 1.0
+    handles:
+      - sama          # Sam Altman
+      - ilyasut       # Ilya Sutskever
+      - karpathy      # Andrej Karpathy
+      - ylecun        # Yann LeCun
+      - demishassabis # Demis Hassabis
+      - geoffreyhinton
+      - JeffDean
+      - jackclarkSF
+      - polynoamial   # Noam Brown
+
+  founders:
+    weight: 0.9
+    handles:
+      - elonmusk
+      - DarioAmodei   # Anthropic
+      - mira_murati
+      - AravSrinivas  # Perplexity
+      - garrytan      # YC
+      - amasad        # Replit
+      - levelsio
+      - rauchg        # Vercel
+
+  investors:
+    weight: 0.7
+    handles:
+      - paulg         # Paul Graham
+      - balajis
+      - naval
+      - elad
+      - cdixon
+
+  media:
+    weight: 0.7
+    handles:
+      - nathanbenaich
+      - emollick       # Ethan Mollick
+      - swyx           # Latent Space
+      - simonw         # Simon Willison
+
+  community:
+    weight: 0.6
+    handles:
+      - aidan_mclau
+      - tszzl
+      - teortaxesTex
+      - kalomaze
+      - cocktailpeanut

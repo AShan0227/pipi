@@ -1,0 +1,73 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+.installed.cfg
+*.egg
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual envs
+venv/
+.venv/
+env/
+.env
+*.env
+!.env.example
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Pipi runtime data
+data/cache/
+data/runs/
+telemetry/traces/
+evals/runs/
+*.log
+*.mp4
+*.mov
+*.wav
+*.mp3
+*.srt
+*.ass
+*.tmp
+
+# Keep library + golden samples + small fixtures
+!data/library/**
+!evals/golden/**
+!style/intros/**
+!style/outros/**
+!data/library/.gitkeep
+!style/caption_styles/*.ass
+
+# Remotion
+node_modules/
+.next/
+out/
+expression/visual/remotion/out/
+
+# Secrets
+secrets.env
+.secrets/
+*.key
+*.pem
+
+# Local model weights (huge)
+data/models/
+*.safetensors
+*.bin
+*.pt
+*.ckpt

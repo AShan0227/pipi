@@ -1,0 +1,369 @@
+"""共享状态 schema - 所有 agent 通过这个传递信息
+
+Design notes:
+- PipiState 是整个 pipeline 的 single source of truth
+- 每个 agent 读取自己关心的字段，写入自己产出的字段
+- decisions/costs/errors 是"追加"语义，其他字段大多是"替换"
+- 所有时间戳用 UTC，导出时转本地时区
+- 决策链 (Decision) 是反馈层未来的核心，每个关键节点必填
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from enum import Enum
+from pathlib import Path
+from typing import Any, Literal
+from uuid import uuid4
+
+from pydantic import BaseModel, Field
+
+
+# ============== 基础类型 ==============
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def new_id(prefix: str = "") -> str:
+    return f"{prefix}{uuid4().hex[:12]}"
+
+
+# ============== 信息源原始数据 ==============
+
+class SourceItem(BaseModel):
+    """从信息源抓到的原始内容"""
+    item_id: str = Field(default_factory=lambda: new_id("itm_"))
+    source: str                                  # hackernews, arxiv, twitter, github...
+    source_category: str | None = None           # company_official, research, community...
+    url: str
+    title: str
+    author: str | None = None
+    summary: str | None = None
+    full_text: str | None = None
+    media_urls: list[str] = Field(default_factory=list)
+    published_at: datetime | None = None
+    fetched_at: datetime = Field(default_factory=utcnow)
+    metrics: dict[str, Any] = Field(default_factory=dict)  # score/upvotes/likes/comments
+    raw: dict[str, Any] = Field(default_factory=dict)      # 原始 payload
+
+
+# ============== 选题 ==============
+
+class TopicScore(BaseModel):
+    novelty: float = 0.0          # 新鲜度 0-1
+    impact: float = 0.0           # 重要性
+    controversy: float = 0.0      # 可讨论度
+    info_density: float = 0.0     # 信息密度
+    fun_potential: float = 0.0    # 趣味潜力
+    total: float = 0.0
+
+
+class Topic(BaseModel):
+    """候选/选定选题"""
+    topic_id: str = Field(default_factory=lambda: new_id("tpc_"))
+    title: str                                   # 一句话题面
+    angle: str                                   # 我们的切入点 / 观点
+    category: str                                # model_release, drama, funding...
+    source_items: list[SourceItem] = Field(default_factory=list)
+    score: TopicScore = Field(default_factory=TopicScore)
+    why_now: str = ""                            # 为什么今天讲这个
+    keywords: list[str] = Field(default_factory=list)
+
+
+# ============== 研究 ==============
+
+class VideoClip(BaseModel):
+    """混剪用的视频片段"""
+    clip_id: str = Field(default_factory=lambda: new_id("clip_"))
+    source_url: str                              # 原视频 URL
+    local_path: str                              # 下载后路径
+    start: float                                 # 起点 (秒)
+    end: float                                   # 终点
+    description: str                             # 内容描述（CLIP 索引）
+    embedding_id: str | None = None              # 向量 ID
+    aspect: Literal["landscape", "portrait", "square"] = "landscape"
+
+
+class ResearchPack(BaseModel):
+    """资料员产出 - 给编剧的"信息包"""
+    topic_id: str
+    facts: list[str] = Field(default_factory=list)       # 关键事实
+    quotes: list[dict] = Field(default_factory=list)     # 引语 {who, text, source}
+    numbers: list[dict] = Field(default_factory=list)    # 数据 {label, value, unit, source}
+    backstory: str = ""                                  # 背景故事
+    related_drama: list[str] = Field(default_factory=list)  # 关联八卦
+    video_clips: list[VideoClip] = Field(default_factory=list)
+    screenshots: list[str] = Field(default_factory=list)
+    counter_views: list[str] = Field(default_factory=list)  # 反方观点
+
+
+# ============== 脚本 / 分镜 ==============
+
+class Speaker(str, Enum):
+    NARRATOR = "narrator"
+    OLD_P = "old_p"
+    XIAO_PI = "xiao_pi"
+
+
+class Segment(BaseModel):
+    """脚本的一段（最小可剪辑单元）"""
+    seg_id: str = Field(default_factory=lambda: new_id("seg_"))
+    order: int                                   # 在脚本中的顺序
+    purpose: str                                 # hook / setup / reveal / punchline / cta...
+    text: str                                    # 文案
+    speaker: Speaker = Speaker.NARRATOR
+    estimated_duration: float = 0.0              # 估算秒数
+    # 视觉风格
+    visual_style: Literal[
+        "code_video",          # Remotion 程式化卡片
+        "ai_gen",              # HappyHorse 等 AI 生成
+        "broll",               # 检索式 B-roll
+        "clip_search",         # CLIP 找新闻片段
+        "screen_capture",      # 屏幕录制
+        "reaction",            # 综艺反应素材
+        "freeze_frame",        # 定格 + 注释
+    ] = "broll"
+    visual_hint: str = ""                        # 给视觉模块的描述
+    # 综艺感
+    caption_style: str = "default"               # default/emphasis/inner_os/fullscreen/golden_quote
+    sfx: list[str] = Field(default_factory=list)
+    intensity: float = 0.5                       # 综艺感强度 0-1
+    freeze_at: list[float] = Field(default_factory=list)
+    # 三要素打分（编剧自评）
+    info_score: float = 0.0
+    fun_score: float = 0.0
+    opinion_score: float = 0.0
+    # 埋点
+    hook_type: str | None = None                 # contradiction/curiosity/tribal/correction_bait
+    expected_comments: list[str] = Field(default_factory=list)
+
+
+class Script(BaseModel):
+    """完整脚本"""
+    script_id: str = Field(default_factory=lambda: new_id("scr_"))
+    topic_id: str
+    title: str                                   # 视频标题（抖音用）
+    hook: str                                    # 3 秒钩子文案
+    segments: list[Segment]
+    outro: str                                   # 结尾 CTA
+    estimated_duration: float = 0.0
+    dialogue_mode: Literal["single", "duo", "roundtable"] = "single"
+    version: int = 1                             # 同稿多版本
+    notes: str = ""                              # 编剧 commentary
+
+
+# ============== 评论预测 / 埋点 ==============
+
+class CommentPrediction(BaseModel):
+    """观众预测师产出"""
+    persona_id: str
+    segment_id: str | None = None                # 触发的段落（None = 整体感受）
+    comment_text: str
+    sentiment: Literal["positive", "negative", "neutral", "controversial"] = "neutral"
+    likelihood: float = 0.5                      # 0-1 这种评论出现概率
+    discussion_potential: float = 0.5            # 引发讨论的潜力
+
+
+class HookEdit(BaseModel):
+    """埋点工程师产出 - 一次脚本修改"""
+    segment_id: str
+    action: Literal["amplify", "suppress", "preempt", "plant", "rewrite"]
+    rationale: str
+    before: str
+    after: str
+    target_personas: list[str] = Field(default_factory=list)
+
+
+# ============== 分镜 / Storyboard ==============
+
+class Shot(BaseModel):
+    """单个镜头"""
+    shot_id: str = Field(default_factory=lambda: new_id("shot_"))
+    segment_id: str                              # 属于哪个 segment
+    order: int
+    duration: float
+    visual_engine: str                           # code_video/ai_gen/broll/clip_search...
+    visual_prompt: str = ""                      # 给生成器的描述
+    asset_path: str | None = None                # 渲染后的素材路径
+    asset_status: Literal["pending", "generating", "ready", "failed"] = "pending"
+    # 综艺装饰
+    caption_overlay: str | None = None
+    sfx_overlay: list[str] = Field(default_factory=list)
+    transition_in: str | None = None
+    transition_out: str | None = None
+
+
+class Storyboard(BaseModel):
+    """导演产出 - 完整分镜"""
+    storyboard_id: str = Field(default_factory=lambda: new_id("sb_"))
+    script_id: str
+    aspect: Literal["portrait", "landscape", "square"] = "portrait"
+    resolution: tuple[int, int] = (1080, 1920)
+    fps: int = 30
+    shots: list[Shot]
+    bgm_track: str | None = None                 # BGM 文件
+    bgm_beat_map: list[float] = Field(default_factory=list)  # BGM 节拍点
+
+
+# ============== 音频 / 视觉 资产 ==============
+
+class VoiceClip(BaseModel):
+    """配音资产"""
+    voice_id: str = Field(default_factory=lambda: new_id("vc_"))
+    segment_id: str
+    speaker: Speaker
+    text: str
+    audio_path: str
+    duration: float
+    word_timestamps: list[dict] = Field(default_factory=list)
+
+
+# ============== 渲染输出 ==============
+
+class RenderOutput(BaseModel):
+    output_id: str = Field(default_factory=lambda: new_id("out_"))
+    video_path: str
+    duration: float
+    resolution: tuple[int, int]
+    aspect: str
+    file_size_bytes: int = 0
+    has_subtitles: bool = False
+    subtitle_path: str | None = None
+    cover_image_path: str | None = None
+
+
+# ============== 发布 ==============
+
+class PublishRecord(BaseModel):
+    record_id: str = Field(default_factory=lambda: new_id("pub_"))
+    platform: str                                # douyin/bilibili/xiaohongshu
+    status: Literal["scheduled", "uploading", "published", "failed", "draft"] = "draft"
+    platform_video_id: str | None = None
+    platform_url: str | None = None
+    scheduled_at: datetime | None = None
+    published_at: datetime | None = None
+    error: str | None = None
+
+
+# ============== 决策追溯（反馈层基础）==============
+
+class Decision(BaseModel):
+    """每个 agent 关键决策都打点 - 后期反馈层用这些训练 agent 权重"""
+    decision_id: str = Field(default_factory=lambda: new_id("dec_"))
+    agent: str                                   # producer/screenwriter/director...
+    timestamp: datetime = Field(default_factory=utcnow)
+    decision_type: str                           # select_topic/script_version/visual_engine...
+    inputs: dict[str, Any] = Field(default_factory=dict)
+    chosen: Any = None                           # 实际选择
+    alternatives: list[Any] = Field(default_factory=list)
+    rationale: str = ""
+    confidence: float = 0.5                      # 0-1
+
+
+class CostEntry(BaseModel):
+    """单次计费事件"""
+    cost_id: str = Field(default_factory=lambda: new_id("cost_"))
+    timestamp: datetime = Field(default_factory=utcnow)
+    provider: str                                # claude/happyhorse/kling...
+    operation: str                               # llm/video_gen/tts/image
+    input_tokens: int = 0
+    output_tokens: int = 0
+    units: float = 0.0                           # seconds for video, images, etc.
+    yuan: float = 0.0                            # 折合人民币
+    note: str = ""
+
+
+class ErrorEntry(BaseModel):
+    error_id: str = Field(default_factory=lambda: new_id("err_"))
+    timestamp: datetime = Field(default_factory=utcnow)
+    agent: str
+    severity: Literal["warning", "error", "fatal"] = "error"
+    message: str
+    traceback: str | None = None
+
+
+# ============== 主状态 ==============
+
+class PipiState(BaseModel):
+    """完整 run state - LangGraph 节点之间共享这个"""
+    model_config = {"arbitrary_types_allowed": True}
+
+    # 元信息
+    run_id: str = Field(default_factory=lambda: new_id("run_"))
+    started_at: datetime = Field(default_factory=utcnow)
+
+    # 配置（不可变）
+    config: dict[str, Any] = Field(default_factory=dict)
+    brand: dict[str, Any] = Field(default_factory=dict)
+
+    # 用户输入（自治时为空）
+    user_brief: str | None = None
+    target_platforms: list[str] = Field(default_factory=lambda: ["douyin"])
+    target_aspect: Literal["portrait", "landscape"] = "portrait"
+    target_length_seconds: int = 180
+    dialogue_mode: Literal["single", "duo", "roundtable"] = "single"
+
+    # 各阶段产物
+    raw_items: list[SourceItem] = Field(default_factory=list)
+    candidate_topics: list[Topic] = Field(default_factory=list)
+    selected_topic: Topic | None = None
+    research_pack: ResearchPack | None = None
+    draft_script: Script | None = None
+    audience_predictions: list[CommentPrediction] = Field(default_factory=list)
+    hook_edits: list[HookEdit] = Field(default_factory=list)
+    final_script: Script | None = None
+    storyboard: Storyboard | None = None
+    voice_clips: list[VoiceClip] = Field(default_factory=list)
+    render_output: RenderOutput | None = None
+    publish_records: list[PublishRecord] = Field(default_factory=list)
+
+    # Telemetry（追加语义）
+    decisions: list[Decision] = Field(default_factory=list)
+    costs: list[CostEntry] = Field(default_factory=list)
+    errors: list[ErrorEntry] = Field(default_factory=list)
+
+    # 当前阶段
+    current_phase: str = "init"
+    phase_history: list[dict] = Field(default_factory=list)
+
+    # 暂停 / Checkpoint
+    paused_at: str | None = None                 # 节点名
+    pending_human_input: dict | None = None
+    human_inputs: list[dict] = Field(default_factory=list)
+
+    # ===== 工具方法 =====
+
+    def add_decision(self, **kwargs) -> Decision:
+        d = Decision(**kwargs)
+        self.decisions.append(d)
+        return d
+
+    def add_cost(self, **kwargs) -> CostEntry:
+        c = CostEntry(**kwargs)
+        self.costs.append(c)
+        return c
+
+    def add_error(self, **kwargs) -> ErrorEntry:
+        e = ErrorEntry(**kwargs)
+        self.errors.append(e)
+        return e
+
+    def total_yuan_spent(self) -> float:
+        return sum(c.yuan for c in self.costs)
+
+    def transition(self, phase: str) -> None:
+        self.phase_history.append({"phase": self.current_phase, "ts": utcnow().isoformat()})
+        self.current_phase = phase
+
+    def to_run_dir(self, base: Path) -> Path:
+        """每个 run 的目录"""
+        d = base / "runs" / self.run_id
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def save_snapshot(self, base: Path) -> Path:
+        """落地一份 JSON 快照"""
+        d = self.to_run_dir(base)
+        snap = d / f"state_{self.current_phase}.json"
+        snap.write_text(self.model_dump_json(indent=2), encoding="utf-8")
+        return snap
