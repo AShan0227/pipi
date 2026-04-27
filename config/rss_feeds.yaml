@@ -1,51 +1,205 @@
-# RSS 订阅源
+# RSS 订阅源 - 全球化覆盖
+# 优先级 weight: 0-1 (1 = 必看)
+# region: us / eu / uk / jp / kr / cn / global
+
 feeds:
+  # ===== 美国头部 =====
   - name: "OpenAI Blog"
     url: "https://openai.com/blog/rss.xml"
     category: company_official
+    region: us
     weight: 1.0
-
   - name: "Anthropic News"
     url: "https://www.anthropic.com/news/rss.xml"
     category: company_official
+    region: us
     weight: 1.0
-
   - name: "Google DeepMind"
     url: "https://deepmind.google/blog/rss.xml"
     category: company_official
+    region: us
     weight: 1.0
-
+  - name: "Meta AI"
+    url: "https://ai.meta.com/blog/rss/"
+    category: company_official
+    region: us
+    weight: 0.95
+  - name: "Microsoft Research AI"
+    url: "https://www.microsoft.com/en-us/research/feed/?category=ai"
+    category: company_official
+    region: us
+    weight: 0.85
   - name: "Hugging Face Blog"
     url: "https://huggingface.co/blog/feed.xml"
     category: community
-    weight: 0.9
+    region: global
+    weight: 0.95
 
+  # ===== 欧洲 / 英国 =====
+  - name: "Mistral AI"
+    url: "https://mistral.ai/news/rss.xml"
+    category: company_official
+    region: eu
+    weight: 0.95
+  - name: "Stability AI"
+    url: "https://stability.ai/blog?format=rss"
+    category: company_official
+    region: uk
+    weight: 0.85
+  - name: "Cohere Blog"
+    url: "https://cohere.com/blog/rss.xml"
+    category: company_official
+    region: us
+    weight: 0.85
+  - name: "DeepL Blog"
+    url: "https://www.deepl.com/blog/rss.xml"
+    category: company_official
+    region: eu
+    weight: 0.7
+
+  # ===== 日本 =====
+  - name: "Sakana AI"
+    url: "https://sakana.ai/feed/index.xml"
+    category: company_official
+    region: jp
+    weight: 0.95
+  - name: "Preferred Networks Blog"
+    url: "https://tech.preferred.jp/ja/blog/feed/"
+    category: company_official
+    region: jp
+    weight: 0.9
+  - name: "rinna Research"
+    url: "https://rinna.co.jp/news/feed/"
+    category: company_official
+    region: jp
+    weight: 0.7
+  - name: "AI Shift Tech Blog"
+    url: "https://www.ai-shift.co.jp/techblog/feed"
+    category: tech
+    region: jp
+    weight: 0.6
+  - name: "ITmedia AI+"
+    url: "https://rss.itmedia.co.jp/rss/2.0/aiplus.xml"
+    category: media
+    region: jp
+    weight: 0.7
+
+  # ===== 韩国 =====
+  - name: "NAVER Engineering"
+    url: "https://engineering.linecorp.com/en/blog/rss/"
+    category: company_official
+    region: kr
+    weight: 0.85
+  - name: "Kakao Tech"
+    url: "https://tech.kakao.com/feed/"
+    category: company_official
+    region: kr
+    weight: 0.85
+  - name: "Upstage Blog"
+    url: "https://www.upstage.ai/feed/blog"
+    category: company_official
+    region: kr
+    weight: 0.85
+
+  # ===== 中国（公开渠道）=====
+  - name: "DeepSeek"
+    url: "https://api-docs.deepseek.com/rss"
+    category: company_official
+    region: cn
+    weight: 0.9
+  - name: "Zhipu BigModel"
+    url: "https://bigmodel.cn/dev/api/rss"
+    category: company_official
+    region: cn
+    weight: 0.7
+  - name: "Qwen / 通义千问"
+    url: "https://qwen.readthedocs.io/en/latest/feed.xml"
+    category: company_official
+    region: cn
+    weight: 0.85
+
+  # ===== 聚合 / Newsletter =====
   - name: "Hacker News - AI"
     url: "https://hnrss.org/newest?q=AI+OR+LLM+OR+GPT&points=100"
     category: aggregator
+    region: global
     weight: 0.8
-
   - name: "Import AI"
     url: "https://importai.substack.com/feed"
     category: newsletter
-    weight: 0.9
-
+    region: us
+    weight: 0.95
   - name: "TLDR AI"
     url: "https://tldr.tech/api/rss/ai"
     category: newsletter
-    weight: 0.8
-
+    region: us
+    weight: 0.85
   - name: "AlphaSignal"
     url: "https://alphasignal.ai/rss"
     category: newsletter
-    weight: 0.8
-
-  - name: "Lex Fridman Podcast"
-    url: "https://lexfridman.com/feed/podcast/"
-    category: podcast
+    region: us
+    weight: 0.85
+  - name: "Latent Space"
+    url: "https://www.latent.space/feed"
+    category: newsletter
+    region: us
+    weight: 0.9
+  - name: "Last Week in AI"
+    url: "https://lastweekin.ai/feed"
+    category: newsletter
+    region: global
+    weight: 0.85
+  - name: "The Rundown AI"
+    url: "https://www.therundown.ai/feed"
+    category: newsletter
+    region: us
+    weight: 0.7
+  - name: "Ben's Bites"
+    url: "https://bensbites.beehiiv.com/feed"
+    category: newsletter
+    region: us
     weight: 0.7
 
+  # ===== 学术 / 研究 =====
   - name: "MIT News - AI"
     url: "https://news.mit.edu/rss/topic/artificial-intelligence2"
     category: research
+    region: us
+    weight: 0.7
+  - name: "Stanford HAI"
+    url: "https://hai.stanford.edu/news/rss.xml"
+    category: research
+    region: us
+    weight: 0.7
+  - name: "Berkeley AI Research"
+    url: "https://bair.berkeley.edu/blog/feed.xml"
+    category: research
+    region: us
+    weight: 0.75
+  - name: "DeepMind Safety Research"
+    url: "https://deepmindsafetyresearch.medium.com/feed"
+    category: research
+    region: uk
+    weight: 0.7
+
+  # ===== 投融资 / 商业 =====
+  - name: "TechCrunch AI"
+    url: "https://techcrunch.com/category/artificial-intelligence/feed/"
+    category: media
+    region: us
+    weight: 0.75
+  - name: "VentureBeat AI"
+    url: "https://feeds.feedburner.com/venturebeat/SZYF"
+    category: media
+    region: us
+    weight: 0.7
+  - name: "Crunchbase News - AI"
+    url: "https://news.crunchbase.com/sections/ai/feed/"
+    category: funding
+    region: us
+    weight: 0.7
+  - name: "The Information - AI"
+    url: "https://www.theinformation.com/feed?type=articles"
+    category: media
+    region: us
     weight: 0.7

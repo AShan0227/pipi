@@ -114,15 +114,11 @@ class Segment(BaseModel):
     speaker: Speaker = Speaker.NARRATOR
     estimated_duration: float = 0.0              # 估算秒数
     # 视觉风格
-    visual_style: Literal[
-        "code_video",          # Remotion 程式化卡片
-        "ai_gen",              # HappyHorse 等 AI 生成
-        "broll",               # 检索式 B-roll
-        "clip_search",         # CLIP 找新闻片段
-        "screen_capture",      # 屏幕录制
-        "reaction",            # 综艺反应素材
-        "freeze_frame",        # 定格 + 注释
-    ] = "broll"
+    visual_style: str = "image_motion"   # 自由字符串，shot 阶段会做 fallback
+    # 允许的核心 7 类:
+    # code_video / ai_gen / broll / clip_search / screen_capture / reaction
+    # / freeze_frame / image_motion (新增 - AI 生图 + Ken Burns)
+    # 任何未知值会在 visual engine 层 fallback 到 image_motion
     visual_hint: str = ""                        # 给视觉模块的描述
     # 综艺感
     caption_style: str = "default"               # default/emphasis/inner_os/fullscreen/golden_quote

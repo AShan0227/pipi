@@ -18,6 +18,9 @@ DEFAULT_PITCH = "+0Hz"
 
 def synth_single(text: str, out_path: str, state=None) -> float:
     """生成 mp3/wav，返回时长（秒）"""
+    from expression.voice.preprocess import for_tts
+    text = for_tts(text)
+
     voice = DEFAULT_VOICE
     rate = DEFAULT_RATE
     if state is not None:

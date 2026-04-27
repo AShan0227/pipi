@@ -29,15 +29,7 @@ def load_config(config_dir: Path) -> tuple[dict, dict]:
     return studio, brand
 
 
-# ============== 节点函数（agent 调用包装）==============
-# 实际逻辑在 agents/ 包里，这里只做 import + 包装成 LangGraph 节点
-
 def _wrap(agent_callable: Callable[[PipiState], PipiState], phase: str):
-    """把 agent 调用包装成 LangGraph 节点函数
-
-    LangGraph 期望节点接收 state dict 并返回 state 更新（dict）。
-    我们用 PipiState 作为 schema，节点函数返回完整或部分状态。
-    """
     def node(state: PipiState) -> dict:
         state.transition(phase)
         try:
@@ -59,8 +51,11 @@ def _wrap(agent_callable: Callable[[PipiState], PipiState], phase: str):
 
 
 def build_graph() -> StateGraph:
-    """构建主 pipeline 图"""
-    # 延迟导入，避免循环依赖
+    """构建主 pipeline 图
+
+    简化版：取消 audience↔hook_engineer 自循环（容易 langgraph 死循环），
+    改成单次走完。如果未来想多轮迭代，在 hook_engineer 内部多次调用 audience。
+    """
     from agents import (
         producer, scout, trend, researcher, screenwriter,
         audience, hook_engineer, director, editor, critic, publisher,
@@ -70,7 +65,6 @@ def build_graph() -> StateGraph:
 
     graph = StateGraph(PipiState)
 
-    # 节点
     graph.add_node("producer", _wrap(producer.run, "producer"))
     graph.add_node("scout", _wrap(scout.run, "scout"))
     graph.add_node("trend", _wrap(trend.run, "trend"))
@@ -85,7 +79,7 @@ def build_graph() -> StateGraph:
     graph.add_node("critic", _wrap(critic.run, "critic"))
     graph.add_node("publisher", _wrap(publisher.run, "publisher"))
 
-    # 边
+    # 线性流（去掉死循环风险）
     graph.add_edge(START, "producer")
     graph.add_edge("producer", "scout")
     graph.add_edge("scout", "trend")
@@ -93,44 +87,16 @@ def build_graph() -> StateGraph:
     graph.add_edge("researcher", "screenwriter")
     graph.add_edge("screenwriter", "audience")
     graph.add_edge("audience", "hook_engineer")
-
-    # 埋点-观众迭代回路（可选条件分支）
-    def needs_more_iteration(state: PipiState) -> str:
-        max_iter = state.config.get("audience_simulation", {}).get("iterations", 2)
-        # 简单：以 hook_edits 数量近似迭代次数
-        if len(state.hook_edits) < max_iter * 3:
-            return "audience"
-        return "director"
-
-    graph.add_conditional_edges(
-        "hook_engineer",
-        needs_more_iteration,
-        {"audience": "audience", "director": "director"},
-    )
-
+    graph.add_edge("hook_engineer", "director")
     graph.add_edge("director", "voice")
     graph.add_edge("voice", "visual")
     graph.add_edge("visual", "editor")
     graph.add_edge("editor", "critic")
-
-    # critic 可以打回重剪
-    def critic_decision(state: PipiState) -> str:
-        if state.render_output is None:
-            return END
-        # 简化：critic 不通过则 abort（实际可加重剪逻辑）
-        return "publisher"
-
-    graph.add_conditional_edges(
-        "critic",
-        critic_decision,
-        {"publisher": "publisher", END: END},
-    )
+    graph.add_edge("critic", "publisher")
     graph.add_edge("publisher", END)
 
     return graph
 
-
-# ============== Studio 高层 API ==============
 
 class Studio:
     """工作室主入口"""
@@ -162,14 +128,14 @@ class Studio:
         )
 
     def run(self, state: PipiState | None = None, **brief_kwargs) -> PipiState:
-        """跑一次完整 pipeline"""
         if state is None:
             state = self.make_state(**brief_kwargs)
 
         graph = build_graph().compile()
-        result_dict: dict[str, Any] = graph.invoke(state)
+        # recursion_limit 设小一点，遇到死循环立刻报错而不是跑半天
+        result_dict: dict[str, Any] = graph.invoke(
+            state, config={"recursion_limit": 50},
+        )
         result = PipiState.model_validate(result_dict)
-
-        # 落地最终快照
         result.save_snapshot(self.data_dir)
         return result

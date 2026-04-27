@@ -13,6 +13,9 @@ DUO_VOICES = {
 
 
 def synth_duo(text: str, speaker: Speaker, out_path: str, state: PipiState) -> float:
+    from expression.voice.preprocess import for_tts
+    text = for_tts(text)
+
     voice, rate = DUO_VOICES.get(speaker, DUO_VOICES[Speaker.NARRATOR])
     cfg = state.config.get("expression", {}).get("voices", {}).get("duo", {})
     voice = cfg.get(speaker.value, voice)

@@ -1,37 +1,127 @@
-# YouTube AI 频道关注列表 - 用 yt-dlp 抓最新视频
+# YouTube AI 频道关注列表 - 全球化覆盖
+# region: us / eu / uk / jp / kr / cn / global
+
 channels:
+  # ===== 美国头部（解读/资讯流派）=====
   - handle: "@AIExplained-Official"
     style: deep_dive
+    region: uk
     weight: 1.0
-
   - handle: "@matthew_berman"
     style: tutorial
+    region: us
     weight: 0.9
-
   - handle: "@WesRothMoney"
     style: news
+    region: us
     weight: 0.9
-
   - handle: "@TwoMinutePapers"
     style: research
-    weight: 0.8
-
-  - handle: "@Fireship"
-    style: short_pace
+    region: hu
     weight: 0.9
-
   - handle: "@bycloudAI"
     style: paper_news
-    weight: 0.8
-
+    region: us
+    weight: 0.85
   - handle: "@TheAiGrid"
     style: news
+    region: us
     weight: 0.7
-
   - handle: "@AISearch"
     style: news
+    region: us
     weight: 0.7
-
   - handle: "@aidocmaker"
     style: tools
+    region: us
     weight: 0.6
+
+  # ===== 极速短视频流派（Pipi 的核心参考）=====
+  - handle: "@Fireship"
+    style: short_pace
+    region: us
+    weight: 1.0
+  - handle: "@NetworkChuck"
+    style: enthusiast
+    region: us
+    weight: 0.7
+  - handle: "@theaiadvantage"
+    style: news
+    region: us
+    weight: 0.75
+
+  # ===== 英国 / 欧洲 =====
+  - handle: "@DeepMind"
+    style: company_official
+    region: uk
+    weight: 0.9
+  - handle: "@sentdex"
+    style: tutorial
+    region: us
+    weight: 0.7
+  - handle: "@YannicKilcher"
+    style: paper
+    region: ch
+    weight: 0.9
+
+  # ===== 日本 =====
+  - handle: "@AIcia_Solid"
+    style: explainer
+    region: jp
+    weight: 0.85
+    notes: "AIcia Solid Project - 日本最受欢迎 AI 解说"
+  - handle: "@sakanaai"
+    style: company_official
+    region: jp
+    weight: 0.85
+  - handle: "@PreferredNetworks"
+    style: company_official
+    region: jp
+    weight: 0.7
+  - handle: "@karaage0703"
+    style: hacker
+    region: jp
+    weight: 0.6
+  - handle: "@AIcrawler"
+    style: news
+    region: jp
+    weight: 0.55
+
+  # ===== 韩国 =====
+  - handle: "@nomadcoders"
+    style: tutorial
+    region: kr
+    weight: 0.7
+    notes: "韩英双语，韩国头部开发者频道"
+  - handle: "@upstage_official"
+    style: company_official
+    region: kr
+    weight: 0.7
+  - handle: "@kakaocorp"
+    style: company_official
+    region: kr
+    weight: 0.65
+
+  # ===== 中国（B 站镜像 / 海外频道）=====
+  - handle: "@AnthropicAI"
+    style: company_official
+    region: us
+    weight: 0.95
+  - handle: "@OpenAI"
+    style: company_official
+    region: us
+    weight: 1.0
+  - handle: "@Google"
+    style: company_official
+    region: us
+    weight: 0.85
+
+  # ===== Builder / 创业者 =====
+  - handle: "@levelsio"
+    style: builder
+    region: nl
+    weight: 0.6
+  - handle: "@theoebrowne"
+    style: dev
+    region: us
+    weight: 0.7

@@ -39,15 +39,16 @@ class GitHubTrendingSource(Source):
                     continue
                 data = r.json()
                 for repo in data.get("items", []):
+                    desc = repo.get("description") or ""
                     items.append(SourceItem(
                         source=self.name,
                         source_category="community",
-                        url=repo["html_url"],
-                        title=f"{repo['full_name']}: {repo.get('description', '')[:160]}",
-                        author=repo["owner"]["login"],
-                        summary=repo.get("description"),
+                        url=repo.get("html_url", ""),
+                        title=f"{repo.get('full_name', '')}: {desc[:160]}",
+                        author=(repo.get("owner") or {}).get("login"),
+                        summary=desc,
                         published_at=datetime.fromisoformat(
-                            repo["created_at"].replace("Z", "+00:00")
+                            (repo.get("created_at") or "1970-01-01T00:00:00Z").replace("Z", "+00:00")
                         ),
                         metrics={
                             "stars": repo.get("stargazers_count", 0),

@@ -49,11 +49,24 @@ def run(state: PipiState) -> PipiState:
         max_tokens=8192, temperature=0.5,
     )
 
+    valid_engines = {"code_video", "ai_gen", "broll", "clip_search",
+                     "screen_capture", "reaction", "freeze_frame", "image_motion"}
     shots: list[Shot] = []
     for sh in sb_data.get("shots", []):
-        # 过滤未知字段
+        # 校正 visual_engine
+        if sh.get("visual_engine") not in valid_engines:
+            sh["visual_engine"] = "image_motion"
+        # caption_overlay 长度限制
+        cap = (sh.get("caption_overlay") or "").strip()
+        if len(cap) > 14:
+            sh["caption_overlay"] = cap[:12]
         keep = {k: v for k, v in sh.items() if k in Shot.model_fields}
-        shots.append(Shot(**keep))
+        try:
+            shots.append(Shot(**keep))
+        except Exception as e:
+            state.add_error(agent="director", severity="warning",
+                            message=f"shot 解析失败 (skip): {e}")
+            continue
 
     sb = Storyboard(
         script_id=script.script_id,

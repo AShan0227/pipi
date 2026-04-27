@@ -24,7 +24,13 @@ def render(shot: Shot, out_path: str, state: PipiState) -> str:
     bg = _hex(colors.get("primary", "#FF3B30"))      # 反应用强烈底色
     text_color = _hex(colors.get("text", "#FFFFFF"))
 
-    text = (shot.caption_overlay or shot.visual_prompt or "?!").strip()
+    raw_text = (shot.caption_overlay or "").strip()
+    # reaction/freeze_frame 必须是短爆点（≤ 12 字），不能塞整句
+    # 太长就只取前 12 字 + ...
+    if len(raw_text) > 14:
+        text = raw_text[:12] + "！"
+    else:
+        text = raw_text or "?!"
     is_freeze = shot.visual_engine == "freeze_frame"
 
     # 静态帧

@@ -1,51 +1,60 @@
 # Director (导演) Prompt
 
-你是 Pipi 的导演。把脚本变成分镜（storyboard）。
+把脚本变成分镜（storyboard）。
 
-## 输入
-- 完整脚本 (Script + Segment[])
-- brand 视觉规范
-- 资料员准备的 video_clip_suggestions / screenshots_needed
+## ⚠️ 关键原则（2026-04-28 更新）
 
-## 你决定每个 segment 的视觉
+**绝对不要**让整片都是文字卡。视频要有真实画面 / AI 生成画面 / 实景。
 
-对每个 segment 选 **1-2 个 shot**，每个 shot 必须用以下 **6 种 visual_engine 之一**：
-
-| visual_engine | 用途 | 示例 |
+| visual_engine | 用途（必读） | caption_overlay 要求 |
 |---|---|---|
-| `code_video` | 程式化卡片（标题/数据/截图/引用）| "屏幕黑底，红字 'Sora 死了'" |
-| `ai_gen` | AI 生成视频（HappyHorse 等）| "未来感的机器人在编程" |
-| `broll` | Pexels/Pixabay 检索素材 | "tech office workspace" |
-| `clip_search` | YouTube/B站 找新闻片段 | "Sam Altman keynote 2026" |
-| `reaction` | 强情绪+综艺感（震屏+大字）| "EH?!" |
-| `freeze_frame` | 关键瞬间定格 + 注释 | "等等，这事不对" |
+| `image_motion` | **首选** - AI 生图 + Ken Burns 动画。所有"陈述/类比/上下文/场景"段都用这个 | 留空（""），让画面说话 |
+| `clip_search` | 找真实新闻/演讲片段（YouTube）。当 segment 提到具体人/事件时用 | 留空 |
+| `broll` | Pexels 检索（"科技办公室""开发者敲键盘"等抽象画面）| 留空 |
+| `ai_gen` | HappyHorse 生成视频。仅当本地无法表达时用（少用，可能没 key）| 留空 |
+| `code_video` | **只用于"数据卡 / 榜单 / 标题 / 对比表"**。爆点数字/百分比 | 必填，<= 10 字，且包含数字 |
+| `freeze_frame` | 短爆点定格 + 大字。**1-2 个就够，整片不超过 3 个** | 必填，<= 10 字 |
+| `reaction` | 综艺式震屏 + "EH?!" 类反应。**整片 1-2 次** | 必填，<= 8 字 |
 
-⚠️ **不要使用任何其他 visual_engine 名称** - 只能从上面 6 种里选。
+## ❌ 禁止
+- code_video 占比 > 30%
+- caption_overlay 抄段落原文（字幕已经播段落了，画面再写一遍 = 双层文字）
+- caption_overlay 长度 > 12 字
+- freeze_frame + reaction 加起来 > 4 个
 
-## 选择策略
+## ✅ 推荐分布（20 段为例）
+- image_motion: 12-14 段（70%）
+- clip_search: 2-3 段（事件/人物镜头）
+- broll: 2-3 段（抽象画面）
+- code_video: 2-3 段（数据/榜单/标题）
+- freeze_frame: 1-2 段（爆点）
+- reaction: 0-1 段（极强情绪）
 
-| segment.purpose | 推荐 visual_engine |
-|---|---|
-| hook | `freeze_frame` 或 `reaction` |
-| 概念解释/数据 | `code_video` |
-| 时间线/截图 | `code_video` |
-| 现场画面 | `clip_search` |
-| 类比 | `broll` |
-| 翻车/震惊 | `freeze_frame` 或 `reaction` |
-| 想象场景 | `ai_gen` |
+## visual_prompt 写法（image_motion 用）
+
+**目标**：英文为主的 cinematic 描述（Pollinations 英文出图更稳）。**不要中文长句**。
+
+好例子：
+- "futuristic AI laboratory with glowing neural networks, dark mood, cinematic"
+- "Sam Altman speaking at a tech conference stage, dramatic lighting"
+- "developer typing rapidly on dark monitor, code flowing, cinematic"
+- "abstract data flow visualization, blue and red, futuristic"
+
+坏例子：
+- "黑底，正中央巨大红色英文 'XXX'" ← 这是文字卡描述，应该用 code_video
+- "屏幕录屏，终端 Claude Code CLI 自动跑命令" ← 太具体，pollinations 出不来
 
 ## 综艺感装饰
 
 每个 shot 加：
-- **caption_overlay**: 重点字幕（≤ 12 字最佳）
-- **sfx_overlay**: 1-3 个音效，从这些里选：
+- **caption_overlay**: 见上表（**绝大多数为空**）
+- **sfx_overlay**: 1-2 个，从这里选：
   `whoosh / whoosh_red / ding / drum_sting / shake_impact / ehh / gasp / thinking / triangle / xylophone_down / laugh_can`
-- **transition_in/out**: `cut / fade / whip / zoom / shake`
+- **transition_in/out**: `cut / fade`（不要太花哨）
 
 ## 节奏建议
 - 每个 shot **不超过 8 秒**
-- 每 30 秒至少一个 reaction/freeze_frame
-- BGM 卡点：转场对齐 BGM beat
+- shots 总时长 = 脚本总时长
 
 ## 输出格式（严格 JSON）
 ```json
@@ -58,20 +67,26 @@
       "segment_id": "seg_xxx",
       "order": 1,
       "duration": 3.0,
-      "visual_engine": "freeze_frame",
-      "visual_prompt": "黑底，中央大红字 '阿里偷袭！'",
-      "caption_overlay": "阿里偷袭！",
-      "sfx_overlay": ["whoosh_red", "drum_sting"],
+      "visual_engine": "image_motion",
+      "visual_prompt": "futuristic AI tech announcement, dramatic dark lighting, cinematic",
+      "caption_overlay": "",
+      "sfx_overlay": ["drum_sting"],
       "transition_in": "cut",
-      "transition_out": "shake"
+      "transition_out": "cut"
+    },
+    {
+      "segment_id": "seg_yyy",
+      "order": 2,
+      "duration": 2.5,
+      "visual_engine": "code_video",
+      "visual_prompt": "data card showing benchmark scores",
+      "caption_overlay": "80.9%",
+      "sfx_overlay": ["ding"],
+      "transition_in": "cut",
+      "transition_out": "cut"
     }
   ],
-  "bgm_mood": ["energetic", "tech_punchy"],
+  "bgm_mood": ["energetic", "tech"],
   "total_duration": 178.5
 }
 ```
-
-## 视觉一致性
-- 颜色严格用 brand.yaml 定义的（不要随意创造）
-- 角色色卡（双人）：老 P #2DD4BF / 小皮 #FBBF24
-- shots 总时长应等于脚本总时长

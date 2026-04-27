@@ -142,13 +142,19 @@ class ClaudeCLIClient:
             if text.startswith("json"):
                 text = text[4:].strip()
             text = text.rsplit("```", 1)[0].strip()
+        # 多策略解析（处理控制字符 / 字符串中的 newline）
         try:
-            return json.loads(text), meta
+            return json.loads(text, strict=False), meta
         except json.JSONDecodeError:
-            for i, c in enumerate(text):
-                if c in "{[":
+            pass
+        # 优先匹配第一个 { 开头的对象，再尝试 [
+        decoder = json.JSONDecoder(strict=False)
+        for opening in ("{", "["):
+            for i in range(len(text)):
+                if text[i] == opening:
                     try:
-                        return json.loads(text[i:]), meta
+                        obj, _ = decoder.raw_decode(text[i:])
+                        return obj, meta
                     except Exception:
-                        pass
-            raise ClaudeCLIError(f"CLI did not return valid JSON: {text[:200]}")
+                        continue
+        raise ClaudeCLIError(f"CLI did not return valid JSON: {text[:200]}")

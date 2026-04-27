@@ -48,6 +48,8 @@ def run(state: PipiState) -> PipiState:
     )
 
     segments = []
+    valid_engines = {"code_video", "ai_gen", "broll", "clip_search",
+                     "screen_capture", "reaction", "freeze_frame", "image_motion"}
     for s in data.get("segments", []):
         speaker_str = s.get("speaker", "narrator")
         try:
@@ -55,9 +57,18 @@ def run(state: PipiState) -> PipiState:
         except ValueError:
             speaker = Speaker.NARRATOR
         seg_data = {**s, "speaker": speaker}
+        # 修正 visual_style 不在白名单的情况
+        vs = seg_data.get("visual_style", "image_motion")
+        if vs not in valid_engines:
+            seg_data["visual_style"] = "image_motion"
         # 过滤未知字段
         seg_data = {k: v for k, v in seg_data.items() if k in Segment.model_fields}
-        segments.append(Segment(**seg_data))
+        try:
+            segments.append(Segment(**seg_data))
+        except Exception as e:
+            state.add_error(agent="screenwriter", severity="warning",
+                            message=f"segment 解析失败 (skip): {e}")
+            continue
 
     script = Script(
         topic_id=topic.topic_id,

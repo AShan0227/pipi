@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import os
 import subprocess
 import wave
 from pathlib import Path
@@ -21,6 +22,18 @@ from audio.mixer import mix_voice_and_bgm
 from audio.bgm.library import pick_bgm
 
 
+def _ffmpeg_with_libass() -> str:
+    """优先用 imageio-ffmpeg 自带的 binary（带 libass）"""
+    try:
+        import imageio_ffmpeg
+        exe = imageio_ffmpeg.get_ffmpeg_exe()
+        if exe and Path(exe).exists():
+            return exe
+    except ImportError:
+        pass
+    return "ffmpeg"
+
+
 def _wav_duration(path: str) -> float:
     try:
         with wave.open(path, "rb") as w:
@@ -29,15 +42,21 @@ def _wav_duration(path: str) -> float:
         return 0.0
 
 
-def _adjust_clip(in_path: str, target_duration: float, out_path: str) -> str:
-    """把视频时长调整到 target_duration（loop 或截断）"""
+def _adjust_clip(in_path: str, target_duration: float, out_path: str, *, fps: int = 30) -> str:
+    """把视频时长调整到 target_duration（loop 或截断），强制统一 fps + sar
+    统一参数对后续 concat 至关重要，否则会卡顿。
+    """
     cmd = [
         "ffmpeg", "-y",
         "-stream_loop", "-1",
         "-i", in_path,
         "-t", f"{target_duration:.3f}",
+        "-vf", f"fps={fps},setsar=1",
         "-c:v", "libx264",
+        "-preset", "fast",
         "-pix_fmt", "yuv420p",
+        "-r", str(fps),
+        "-g", str(fps),                   # 1s 一个 keyframe，concat 流畅
         "-an",
         out_path,
     ]
@@ -47,10 +66,38 @@ def _adjust_clip(in_path: str, target_duration: float, out_path: str) -> str:
     return out_path
 
 
-def _concat_videos(parts: list[str], out_path: str, work_dir: Path) -> str:
-    """concat demuxer"""
+def _concat_videos(parts: list[str], out_path: str, work_dir: Path, *, force_reencode: bool = True) -> str:
+    """concat - 默认强制重编码以保证流畅（避免 PTS 跳跃）
+
+    用 concat filter (filter_complex) 而不是 demuxer，时间戳重新生成
+    """
     list_file = work_dir / "concat_list.txt"
     list_file.write_text("\n".join(f"file '{Path(p).resolve()}'" for p in parts))
+
+    if force_reencode:
+        # 用 concat filter，重新计算 PTS - 没有跳跃
+        n = len(parts)
+        inputs = []
+        filter_parts = []
+        for i, p in enumerate(parts):
+            inputs.extend(["-i", p])
+            filter_parts.append(f"[{i}:v]")
+        filter_complex = "".join(filter_parts) + f"concat=n={n}:v=1:a=0[outv]"
+        cmd = [
+            "ffmpeg", "-y",
+            *inputs,
+            "-filter_complex", filter_complex,
+            "-map", "[outv]",
+            "-c:v", "libx264",
+            "-preset", "fast",
+            "-pix_fmt", "yuv420p",
+            "-r", "30",
+            out_path,
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        if proc.returncode == 0:
+            return out_path
+        # 失败回落到 demuxer copy
     cmd = [
         "ffmpeg", "-y",
         "-f", "concat", "-safe", "0",
@@ -60,12 +107,11 @@ def _concat_videos(parts: list[str], out_path: str, work_dir: Path) -> str:
     ]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
     if proc.returncode != 0:
-        # fallback - 重编码
         cmd2 = [
             "ffmpeg", "-y",
             "-f", "concat", "-safe", "0",
             "-i", str(list_file),
-            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-an",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", "30", "-an",
             out_path,
         ]
         proc2 = subprocess.run(cmd2, capture_output=True, text=True, timeout=300)
@@ -124,11 +170,16 @@ def compose_video(state: PipiState, out_path: Path) -> RenderOutput:
     voice_parts: list[str] = []
     total_duration = 0.0
 
-    for seg in state.final_script.segments:
+    # 段间停顿：第一段不加，最后一段不加，中间段 0.08s（自然换气感）
+    inter_gap = 0.08
+    segments = list(state.final_script.segments)
+    for idx, seg in enumerate(segments):
         vc = voice_by_seg.get(seg.seg_id)
         if vc is None:
             continue
-        seg_duration = vc.duration + 0.2  # 段间小停顿
+        is_last = idx == len(segments) - 1
+        gap = 0.0 if is_last else inter_gap
+        seg_duration = vc.duration + gap
         seg_shots = shots_by_seg.get(seg.seg_id, [])
         if not seg_shots:
             # 没分镜，用 code_video 兜底（应该不会发生，但稳一点）
@@ -168,11 +219,11 @@ def compose_video(state: PipiState, out_path: Path) -> RenderOutput:
             _concat_videos(per_shot, str(seg_video), work_dir)
 
         segment_videos.append(str(seg_video))
-        # voice 后加 0.2s 静音
         voice_parts.append(vc.audio_path)
-        sil = work_dir / f"sil_{seg.seg_id}.wav"
-        _silence(0.2, str(sil))
-        voice_parts.append(str(sil))
+        if gap > 0:
+            sil = work_dir / f"sil_{seg.seg_id}.wav"
+            _silence(gap, str(sil))
+            voice_parts.append(str(sil))
         total_duration += seg_duration
 
     if not segment_videos:
@@ -225,17 +276,27 @@ def compose_video(state: PipiState, out_path: Path) -> RenderOutput:
         state.add_error(agent="render", severity="warning", message=f"ass build: {e}")
 
     if has_subs:
+        # 字幕烧字必须用带 libass 的 ffmpeg
+        ff = _ffmpeg_with_libass()
+        # ass filter 路径需要相对当前 cwd 或转义；用 chdir 简化
+        rel_ass = os.path.relpath(ass_path, work_dir)
         cmd = [
-            "ffmpeg", "-y",
-            "-i", str(pre_subtitle),
-            "-vf", f"ass={ass_path}",
+            ff, "-y",
+            "-i", os.path.relpath(pre_subtitle, work_dir),
+            "-vf", f"subtitles={rel_ass}",
             "-c:v", "libx264", "-pix_fmt", "yuv420p",
             "-c:a", "copy",
-            str(out_path),
+            os.path.relpath(out_path, work_dir),
         ]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=600,
+            cwd=str(work_dir),
+        )
         if proc.returncode != 0:
-            # 字幕烧失败就直接用 pre_subtitle
+            state.add_error(
+                agent="render", severity="warning",
+                message=f"subs burn failed (fallback to no-subs): {proc.stderr[:300]}",
+            )
             subprocess.run(["cp", str(pre_subtitle), str(out_path)], check=True)
             has_subs = False
     else:

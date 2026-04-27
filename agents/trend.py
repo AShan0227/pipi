@@ -50,12 +50,17 @@ def run(state: PipiState) -> PipiState:
     topics_per_run = state.config.get("selection", {}).get("topics_per_run", 3)
 
     system = render_brand_block(state.brand) + "\n\n" + load_prompt("trend/scoring.md")
+    user_brief_block = ""
+    if state.user_brief:
+        user_brief_block = f"\n## 用户今日 brief（强约束）\n{state.user_brief}\n\n→ 不符合 brief 的 item，total 一律降到 0.3 以下；符合的可放大 1.5x。\n"
+
     user_msg = f"""## 评分权重 (用于计算 total)
 {json.dumps(weights, ensure_ascii=False)}
-
+{user_brief_block}
 ## 候选项 (item_id 必须保持原值)
 {json.dumps(brief, ensure_ascii=False)}
 
+⚠️ 必须只挑 AI 圈相关 item（人物/公司/产品/事件/争议/融资），过滤所有非 AI 内容。
 请输出 JSON 数组，与输入条数相同。
 """
 
