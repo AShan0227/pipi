@@ -12,13 +12,20 @@ from PIL import Image, ImageDraw, ImageFont
 
 from core.state import PipiState, Shot
 
-# 字体路径（macOS 默认）
+# 字体路径 - 按优先级。环境变量 PIPI_TITLE_FONT 可覆盖
+import os
 FONT_CANDIDATES = [
+    os.getenv("PIPI_TITLE_FONT", ""),
     "/System/Library/Fonts/PingFang.ttc",
     "/System/Library/Fonts/STHeiti Medium.ttc",
+    "/System/Library/Fonts/STHeiti Light.ttc",
     "/Library/Fonts/Arial Unicode.ttf",
+    "/System/Library/Fonts/Hiragino Sans GB.ttc",
     "/System/Library/Fonts/Helvetica.ttc",
+    str(Path.home() / "Library/Fonts/SmileySans-Oblique.ttf"),  # 得意黑
+    str(Path.home() / "Library/Fonts/SourceHanSansCN-Bold.otf"),
 ]
+FONT_CANDIDATES = [p for p in FONT_CANDIDATES if p]
 
 
 def _load_font(size: int) -> ImageFont.FreeTypeFont:

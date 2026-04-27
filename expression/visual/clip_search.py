@@ -1,16 +1,59 @@
-"""新闻视频片段语义搜索 - 从已下载的 yt-dlp 库里找最匹配的片段
+"""新闻视频片段语义搜索
 
-完整版需要 CLIP/Qwen3-VL embedding + ChromaDB。
-当前实现：用 yt-dlp 按关键词搜 YouTube 拿一个候选，下载，用 PySceneDetect 切片，
-取首段。后续接 CLIP 索引可显著提质。
+升级版：
+1. yt-dlp 抓候选视频（带缓存避免重复下）
+2. PySceneDetect 切场，挑时长最匹配的一段
+3. 兜底：降级到 broll 检索
+
+CLIP 真正语义匹配（embed + 向量库）放 Phase 2，需 open_clip_torch + chromadb。
 """
 from __future__ import annotations
 
-import json
 import subprocess
 from pathlib import Path
 
 from core.state import PipiState, Shot
+
+
+def _ytdlp_search_one(query: str, cache_dir: Path) -> Path | None:
+    safe = abs(hash(query)) % 10**12
+    cached = cache_dir / f"yt_{safe}.mp4"
+    if cached.exists():
+        return cached
+    try:
+        cmd = [
+            "yt-dlp",
+            "-f", "best[height<=720]/best",
+            "--no-playlist", "--quiet",
+            "-o", str(cached),
+            f"ytsearch1:{query}",
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        if proc.returncode == 0 and cached.exists():
+            return cached
+    except Exception:
+        pass
+    return None
+
+
+def _scene_detect_segments(video: Path) -> list[tuple[float, float]]:
+    """用 PySceneDetect 切片返回 (start, end) 列表"""
+    try:
+        from scenedetect import detect, ContentDetector
+        scenes = detect(str(video), ContentDetector())
+        return [(s.get_seconds(), e.get_seconds()) for s, e in scenes]
+    except Exception:
+        return []
+
+
+def _pick_segment(scenes: list[tuple[float, float]], target_dur: float) -> tuple[float, float]:
+    if not scenes:
+        return (10.0, 10.0 + target_dur)
+    # 时长最接近的一段
+    best = min(scenes, key=lambda s: abs((s[1] - s[0]) - target_dur))
+    if best[1] - best[0] < target_dur * 0.5:
+        return (best[0], best[0] + target_dur)
+    return (best[0], min(best[0] + target_dur, best[1]))
 
 
 def render(shot: Shot, out_path: str, state: PipiState) -> str:
@@ -18,36 +61,24 @@ def render(shot: Shot, out_path: str, state: PipiState) -> str:
     cache_dir.mkdir(parents=True, exist_ok=True)
 
     query = shot.visual_prompt or "AI announcement"
-    safe_query = query.replace(" ", "_")[:60]
-    cached = cache_dir / f"yt_{abs(hash(safe_query)) % 10**10}.mp4"
+    cached = _ytdlp_search_one(query, cache_dir)
 
-    if not cached.exists():
-        try:
-            # 搜 + 下载
-            search_url = f"ytsearch1:{query}"
-            cmd = [
-                "yt-dlp", "-f", "best[height<=720]",
-                "-o", str(cached), search_url,
-                "--no-playlist", "--quiet",
-            ]
-            subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
-        except Exception:
-            pass
-
-    if not cached.exists():
+    if cached is None or not cached.exists():
         from expression.visual.broll import render as br
         return br(shot, out_path, state)
 
-    # 简化：取视频的中间一段，长度 = shot.duration
     width, height = state.storyboard.resolution if state.storyboard else (1080, 1920)
     target_dur = max(shot.duration, 0.5)
 
-    # 取从 30% 处开始
+    scenes = _scene_detect_segments(cached)
+    start, end = _pick_segment(scenes, target_dur)
+    actual_dur = min(end - start, target_dur)
+
     cmd = [
         "ffmpeg", "-y",
-        "-ss", "10",
+        "-ss", f"{start:.2f}",
         "-i", str(cached),
-        "-t", f"{target_dur:.2f}",
+        "-t", f"{actual_dur:.2f}",
         "-vf",
         f"scale={width}:{height}:force_original_aspect_ratio=increase,"
         f"crop={width}:{height},setsar=1",

@@ -8,6 +8,7 @@ from sources.youtube import YouTubeSource
 from sources.reddit import RedditSource
 from sources.twitter import TwitterSource
 from sources.crunchbase import CrunchbaseSource
+from sources.wechat import WeChatSource
 
 REGISTRY: dict[str, type[Source]] = {
     "hackernews": HackerNewsSource,
@@ -18,6 +19,7 @@ REGISTRY: dict[str, type[Source]] = {
     "reddit": RedditSource,
     "twitter": TwitterSource,
     "crunchbase": CrunchbaseSource,
+    "wechat": WeChatSource,
 }
 
 __all__ = ["Source", "REGISTRY"]

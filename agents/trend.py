@@ -1,4 +1,7 @@
-"""Trend Analyst - 给候选打分 + 选 top N"""
+"""Trend Analyst - 给候选打分 + 选 top N
+
+升级：用 KB 的 is_topic_recent 过滤近期讲过的话题
+"""
 from __future__ import annotations
 
 import json
@@ -8,7 +11,6 @@ from core.state import PipiState, Topic, TopicScore
 
 
 def _to_brief(items: list, limit: int = 50) -> list[dict]:
-    """传给 LLM 的精简列表"""
     out = []
     for it in items[:limit]:
         out.append({
@@ -21,6 +23,22 @@ def _to_brief(items: list, limit: int = 50) -> list[dict]:
             "metrics": it.metrics,
         })
     return out
+
+
+def _filter_recent_dups(candidates: list[Topic]) -> list[Topic]:
+    """从 KB 查最近讲过的，过滤掉相似话题"""
+    try:
+        from kb.store import get_store
+        store = get_store()
+        kept: list[Topic] = []
+        for t in candidates:
+            keys = t.keywords or [t.title]
+            if store.is_topic_recent(keys, days=7):
+                continue
+            kept.append(t)
+        return kept
+    except Exception:
+        return candidates
 
 
 def run(state: PipiState) -> PipiState:
@@ -58,6 +76,11 @@ def run(state: PipiState) -> PipiState:
         topic_score = TopicScore(**{k: float(score_data.get(k, 0.0)) for k in (
             "novelty", "impact", "controversy", "info_density", "fun_potential", "total"
         )})
+        # 关键词从标题 + summary 抽
+        kws = item.title.split()[:5]
+        for w in (item.summary or "").split()[:5]:
+            if w not in kws:
+                kws.append(w)
         candidates.append(Topic(
             title=item.title,
             angle=s.get("angle", ""),
@@ -65,8 +88,18 @@ def run(state: PipiState) -> PipiState:
             source_items=[item],
             score=topic_score,
             why_now=s.get("why_now", ""),
-            keywords=item.title.split()[:5],
+            keywords=kws,
         ))
+
+    # 过滤已讲过的
+    pre_count = len(candidates)
+    candidates = _filter_recent_dups(candidates)
+    if pre_count != len(candidates):
+        state.add_decision(
+            agent="trend",
+            decision_type="filter_recent_dups",
+            chosen={"before": pre_count, "after": len(candidates)},
+        )
 
     candidates.sort(key=lambda t: t.score.total, reverse=True)
     top = candidates[:topics_per_run * 3]

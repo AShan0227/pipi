@@ -1,18 +1,30 @@
 """Producer (总编) - 定方向
 
-输入: brand.yaml + 用户 brief（可选）+ 最近发布历史
-输出: 今日"北极星" + 格式 + 调性 + 优先级
+升级：读 KB 最新 briefing 作为今日 north star
 """
 from __future__ import annotations
 
+from datetime import date
+from pathlib import Path
+
 from agents._helpers import call_llm_json, load_prompt, render_brand_block
 from core.state import PipiState
+
+
+def _load_today_briefing() -> str:
+    p = Path("./data/knowledge/briefings") / f"{date.today().isoformat()}.md"
+    if p.exists():
+        return p.read_text(encoding="utf-8")[:4000]  # 最多 4k chars
+    return ""
 
 
 def run(state: PipiState) -> PipiState:
     brand_block = render_brand_block(state.brand)
     prompt_md = load_prompt("producer/main.md")
     user_brief = state.user_brief or "（无特殊指引，按今日热点常规出片）"
+
+    briefing = _load_today_briefing()
+    briefing_block = f"\n\n## KB 今日故事线（来自后台 daemon）\n{briefing}\n" if briefing else ""
 
     user_msg = f"""## 用户今日 brief
 {user_brief}
@@ -22,6 +34,7 @@ def run(state: PipiState) -> PipiState:
 - 横竖屏: {state.target_aspect}
 - 时长: {state.target_length_seconds}s
 - 对话模式: {state.dialogue_mode}
+{briefing_block}
 
 请按 prompt 给出 JSON 决策。
 """
@@ -33,7 +46,6 @@ def run(state: PipiState) -> PipiState:
         temperature=0.5,
     )
 
-    # 应用决策
     fmt = decision.get("format", {})
     if fmt.get("aspect"):
         state.target_aspect = fmt["aspect"]
@@ -49,7 +61,6 @@ def run(state: PipiState) -> PipiState:
         rationale=decision.get("rationale", ""),
         confidence=0.7,
     )
-    # 把决策也存到 state.user_brief 给后续用
     if not state.user_brief:
         state.user_brief = decision.get("north_star", "")
 

@@ -132,16 +132,18 @@ def show_config(what: str = "brand"):
 def doctor():
     """检查环境"""
     import shutil
+    import os
     checks = [
         ("Python", shutil.which("python3") or shutil.which("python")),
         ("ffmpeg", shutil.which("ffmpeg")),
         ("yt-dlp", shutil.which("yt-dlp")),
         ("Node", shutil.which("node")),
+        ("claude (CLI)", shutil.which("claude")),
     ]
-    import os
     env_keys = [
-        "ANTHROPIC_API_KEY", "PEXELS_API_KEY", "HAPPYHORSE_API_KEY",
-        "KLING_API_KEY", "REDDIT_CLIENT_ID",
+        "PIPI_LLM_BACKEND", "ANTHROPIC_API_KEY", "PEXELS_API_KEY",
+        "HAPPYHORSE_API_KEY", "KLING_API_KEY", "REDDIT_CLIENT_ID",
+        "PIPI_TITLE_FONT", "PIPI_CAPTION_FONT", "PIPI_WHISPER",
     ]
     table = Table(title="Pipi Doctor")
     table.add_column("Check"); table.add_column("Status")
@@ -149,8 +151,51 @@ def doctor():
         table.add_row(name, f"[green]✓[/] {val}" if val else "[red]✗ 未找到[/]")
     for k in env_keys:
         v = os.getenv(k)
-        table.add_row(f"env: {k}", "[green]✓[/]" if v else "[yellow]未设置[/]")
+        table.add_row(f"env: {k}", f"[green]✓[/] {v[:40]}" if v else "[yellow]未设置[/]")
+
+    # KB stats
+    try:
+        from kb.store import get_store
+        stats = get_store().stats()
+        table.add_row("KB", f"[green]✓[/] items={stats['items']} entities={stats['entities']} narratives={stats['narratives']}")
+    except Exception as e:
+        table.add_row("KB", f"[yellow]未初始化: {e}[/]")
+
     console.print(table)
+
+
+@app.command()
+def kb(
+    cmd: str = typer.Argument("stats", help="stats | run | brief | search QUERY"),
+    arg: str = typer.Argument(None),
+):
+    """KB 知识库管理: stats/run/brief/search"""
+    configure_log()
+    if cmd == "stats":
+        from kb.store import get_store
+        stats = get_store().stats()
+        for k, v in stats.items():
+            console.print(f"  {k}: {v}")
+    elif cmd == "run":
+        from kb.daemon import run_once
+        run_once(briefing=False)
+    elif cmd == "brief":
+        from kb.narrative import build_briefing
+        b = build_briefing()
+        console.print(f"[green]✓[/] {len(b.get('narratives', []))} narratives")
+        if b.get("briefing_path"):
+            console.print(f"  路径: {b['briefing_path']}")
+    elif cmd == "search":
+        if not arg:
+            console.print("用法: pipi kb search QUERY")
+            return
+        from kb.search import KBSearch
+        results = KBSearch().keyword(arg, limit=10)
+        for r in results:
+            console.print(f"  [{r['source']}] {r['title']}")
+            console.print(f"    {r.get('url', '')}")
+    else:
+        console.print(f"未知 kb 命令: {cmd}")
 
 
 if __name__ == "__main__":

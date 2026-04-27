@@ -54,25 +54,48 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -e .
 
-# 2) 配置 API key (最少 ANTHROPIC_API_KEY 即可跑通)
-cp .env.example secrets.env
-# 编辑 secrets.env 填入 ANTHROPIC_API_KEY (其他可选)
+# 2) LLM 后端选择（默认 cli = 你的 Claude Code 订阅，¥0 成本）
+#    若要切 API key：export PIPI_LLM_BACKEND=api && export ANTHROPIC_API_KEY=...
 
-# 3) 加载环境变量（推荐 direnv 或手动 source）
-export $(grep -v '^#' secrets.env | xargs)
-
-# 4) 检查环境
+# 3) 检查环境
 python cli.py doctor
 
-# 5) 试一下 scout（不调 LLM，免费）
+# 4) 生成 BGM/SFX 占位素材
+python scripts/seed_assets.py
+
+# 5) 启动 KB 后台守护 (每 4 小时自动抓 + 抽实体 + 故事线)
+bash scripts/launchd/install.sh install
+# 看日志: tail -f ~/Library/Logs/pipi-kb-daemon.log
+# 手动跑一次: python cli.py kb run
+
+# 6) 试 scout (不调 LLM)
 python cli.py scout --limit 10
 
-# 6) 跑完整 pipeline（需要 ANTHROPIC_API_KEY，会消耗 token）
+# 7) 跑完整 pipeline (走你的 Claude Code 订阅)
 python cli.py run --brief "今天讲 HappyHorse 干掉 Seedance"
 
-# 7) 启动 API 服务（前端 / 编辑器用）
+# 8) 启动 API 服务
 python cli.py serve --port 8000
 ```
+
+## 🧠 KB 知识库
+
+后台 daemon 持续抓取 + 抽取（人/公司/产品/事件/关系）+ 每天早 8 点出 briefing：
+
+```bash
+pipi kb stats                  # 查看 KB 大小
+pipi kb run                    # 手动跑一轮
+pipi kb brief                  # 强制重建今日 briefing
+pipi kb search "OpenAI"        # FTS5 搜历史 items
+
+bash scripts/launchd/install.sh install     # 安装 daemon
+bash scripts/launchd/install.sh status
+bash scripts/launchd/install.sh logs
+bash scripts/launchd/install.sh uninstall
+```
+
+KB 输出 `data/knowledge/briefings/YYYY-MM-DD.md` 给 producer 当 north star。
+Researcher 在写脚本前会查 KB，把历史脉络/实体关系/已讲过的话题都喂给编剧。
 
 ## 🎛 关键命令
 

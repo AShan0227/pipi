@@ -1,0 +1,154 @@
+"""Claude Code CLI 包装 - 用你订阅版的 opus 4.7
+
+用法等价于 ClaudeClient，但走 subprocess `claude -p` 不消耗 API key。
+要求：
+  - 已 `claude login` 过（缓存在 ~/.claude/）
+  - PATH 中有 `claude` 可执行（默认 ~/.local/bin/claude）
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import time
+from typing import Any
+
+from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
+
+
+class ClaudeCLIError(RuntimeError):
+    pass
+
+
+class ClaudeCLIClient:
+    """与 ClaudeClient 同接口的 CLI 实现"""
+
+    def __init__(
+        self,
+        model: str = "opus",
+        bin_path: str | None = None,
+        timeout: int = 300,
+    ):
+        self.model = model
+        self.bin = bin_path or os.getenv("CLAUDE_CLI_PATH") or shutil.which("claude") or "/Users/sylvan/.local/bin/claude"
+        self.timeout = timeout
+        if not os.path.exists(self.bin):
+            raise ClaudeCLIError(f"claude CLI 未找到: {self.bin}")
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=1, min=2, max=10),
+        retry=retry_if_exception_type(ClaudeCLIError),
+        reraise=True,
+    )
+    def chat(
+        self,
+        messages: list[dict] | str,
+        system: str | None = None,
+        json_mode: bool = False,
+        max_tokens: int = 4096,
+        temperature: float = 0.7,
+        cache_system: bool = True,
+        json_schema: dict | None = None,
+    ) -> tuple[str, dict]:
+        """通用 chat 接口（与 ClaudeClient 同签名）"""
+
+        # 拼接消息：CLI 模式下用一个 user prompt（messages 合并）
+        if isinstance(messages, str):
+            user_text = messages
+        else:
+            parts = []
+            for m in messages:
+                if isinstance(m, dict):
+                    role = m.get("role", "user")
+                    content = m.get("content", "")
+                    if isinstance(content, list):
+                        # 兼容 anthropic 风格的 blocks
+                        content = "\n".join(b.get("text", "") for b in content if isinstance(b, dict))
+                    parts.append(f"[{role}] {content}" if role != "user" else content)
+                else:
+                    parts.append(str(m))
+            user_text = "\n\n".join(parts)
+
+        if json_mode:
+            json_hint = "\n\nIMPORTANT: 严格输出合法 JSON，不要包裹任何 markdown 代码块标记。"
+            user_text = user_text + json_hint
+
+        cmd = [
+            self.bin, "-p",
+            "--no-session-persistence",
+            "--disable-slash-commands",
+            "--allowed-tools", "",                  # 禁用所有 tool
+            "--output-format", "json",
+            "--model", self.model,
+        ]
+        if system:
+            cmd.extend(["--append-system-prompt", system])
+        if json_schema:
+            cmd.extend(["--json-schema", json.dumps(json_schema)])
+
+        t0 = time.time()
+        try:
+            proc = subprocess.run(
+                cmd, input=user_text, capture_output=True, text=True,
+                timeout=self.timeout,
+            )
+        except subprocess.TimeoutExpired:
+            raise ClaudeCLIError(f"claude CLI 超时 ({self.timeout}s)")
+
+        latency = time.time() - t0
+        if proc.returncode != 0:
+            raise ClaudeCLIError(f"claude CLI 失败 (rc={proc.returncode}): {proc.stderr[:300]}")
+
+        try:
+            payload = json.loads(proc.stdout)
+        except json.JSONDecodeError as e:
+            raise ClaudeCLIError(f"CLI JSON 解析失败: {e}; raw[:300]={proc.stdout[:300]}")
+
+        if payload.get("is_error", False):
+            err = payload.get("result") or payload.get("error", "unknown")
+            raise ClaudeCLIError(f"CLI returned error: {err[:300]}")
+
+        text = payload.get("result", "")
+        usage = payload.get("usage", {})
+        meta = {
+            "model": self.model,
+            "input_tokens": usage.get("input_tokens", 0),
+            "output_tokens": usage.get("output_tokens", 0),
+            "cache_read_tokens": usage.get("cache_read_input_tokens", 0),
+            "cache_create_tokens": usage.get("cache_creation_input_tokens", 0),
+            "latency_seconds": round(latency, 2),
+            "yuan": 0.0,        # 订阅版不额外计费
+            "session_id": payload.get("session_id"),
+            "via": "cli",
+        }
+        return text, meta
+
+    def chat_json(
+        self,
+        messages: list[dict] | str,
+        system: str | None = None,
+        max_tokens: int = 4096,
+        temperature: float = 0.4,
+    ) -> tuple[Any, dict]:
+        text, meta = self.chat(
+            messages=messages, system=system, json_mode=True,
+            max_tokens=max_tokens, temperature=temperature,
+        )
+        text = text.strip()
+        if text.startswith("```"):
+            text = text.split("```", 2)[1]
+            if text.startswith("json"):
+                text = text[4:].strip()
+            text = text.rsplit("```", 1)[0].strip()
+        try:
+            return json.loads(text), meta
+        except json.JSONDecodeError:
+            for i, c in enumerate(text):
+                if c in "{[":
+                    try:
+                        return json.loads(text[i:]), meta
+                    except Exception:
+                        pass
+            raise ClaudeCLIError(f"CLI did not return valid JSON: {text[:200]}")

@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+Pipi KB Daemon - 后台每 4 小时跑一次知识库更新
+
+安装：
+  cp scripts/launchd/com.pipi.kb-daemon.plist ~/Library/LaunchAgents/
+  launchctl load ~/Library/LaunchAgents/com.pipi.kb-daemon.plist
+
+停止/卸载：
+  launchctl unload ~/Library/LaunchAgents/com.pipi.kb-daemon.plist
+
+查看运行状态：
+  launchctl list | grep pipi
+  tail -f ~/Library/Logs/pipi-kb-daemon.log
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.pipi.kb-daemon</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/sylvan/播客/.venv/bin/python</string>
+        <string>-m</string>
+        <string>kb.daemon</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>/Users/sylvan/播客</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/Users/sylvan/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+        <key>PIPI_LLM_BACKEND</key>
+        <string>cli</string>
+        <key>PYTHONUNBUFFERED</key>
+        <string>1</string>
+    </dict>
+
+    <key>StartInterval</key>
+    <integer>14400</integer>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>StandardOutPath</key>
+    <string>/Users/sylvan/Library/Logs/pipi-kb-daemon.log</string>
+
+    <key>StandardErrorPath</key>
+    <string>/Users/sylvan/Library/Logs/pipi-kb-daemon.err</string>
+
+    <key>ThrottleInterval</key>
+    <integer>60</integer>
+
+    <key>Nice</key>
+    <integer>10</integer>
+</dict>
+</plist>

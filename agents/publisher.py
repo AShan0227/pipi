@@ -1,4 +1,4 @@
-"""Publisher - 生成抖音文案/标签 + 调用平台发布"""
+"""Publisher - 生成抖音文案/标签 + 调用平台发布 + KB 标记"""
 from __future__ import annotations
 
 from agents._helpers import call_llm_json, load_prompt, render_brand_block
@@ -61,5 +61,20 @@ def run(state: PipiState) -> PipiState:
     from pathlib import Path
     out_dir = Path(state.config.get("data_dir", "./data")) / "runs" / state.run_id
     export_trace(state, out_dir)
+
+    # 标记 KB 已讲过此话题（去重用）
+    try:
+        from kb.store import get_store
+        store = get_store()
+        if state.selected_topic:
+            store.mark_topic_used(
+                run_id=state.run_id,
+                topic_title=state.selected_topic.title,
+                keywords=state.selected_topic.keywords or [],
+                item_ids=[it.item_id for it in state.selected_topic.source_items],
+            )
+    except Exception as e:
+        state.add_error(agent="publisher", severity="warning",
+                        message=f"KB 标记失败: {e}")
 
     return state
