@@ -57,8 +57,8 @@ def build_graph() -> StateGraph:
     改成单次走完。如果未来想多轮迭代，在 hook_engineer 内部多次调用 audience。
     """
     from agents import (
-        producer, scout, trend, researcher, screenwriter,
-        audience, hook_engineer, director, editor, critic, publisher,
+        producer, scout, trend, researcher, visual_treatment, screenwriter,
+        audience, hook_engineer, director, editor, critic, vision_critic, publisher,
     )
     from expression.voice.engine import voice_pipeline
     from expression.visual.engine import visual_pipeline
@@ -69,6 +69,7 @@ def build_graph() -> StateGraph:
     graph.add_node("scout", _wrap(scout.run, "scout"))
     graph.add_node("trend", _wrap(trend.run, "trend"))
     graph.add_node("researcher", _wrap(researcher.run, "researcher"))
+    graph.add_node("visual_treatment", _wrap(visual_treatment.run, "visual_treatment"))
     graph.add_node("screenwriter", _wrap(screenwriter.run, "screenwriter"))
     graph.add_node("audience", _wrap(audience.run, "audience"))
     graph.add_node("hook_engineer", _wrap(hook_engineer.run, "hook_engineer"))
@@ -77,6 +78,7 @@ def build_graph() -> StateGraph:
     graph.add_node("visual", _wrap(visual_pipeline, "visual"))
     graph.add_node("editor", _wrap(editor.run, "editor"))
     graph.add_node("critic", _wrap(critic.run, "critic"))
+    graph.add_node("vision_critic", _wrap(vision_critic.run, "vision_critic"))
     graph.add_node("publisher", _wrap(publisher.run, "publisher"))
 
     # 线性流（去掉死循环风险）
@@ -84,7 +86,8 @@ def build_graph() -> StateGraph:
     graph.add_edge("producer", "scout")
     graph.add_edge("scout", "trend")
     graph.add_edge("trend", "researcher")
-    graph.add_edge("researcher", "screenwriter")
+    graph.add_edge("researcher", "visual_treatment")
+    graph.add_edge("visual_treatment", "screenwriter")
     graph.add_edge("screenwriter", "audience")
     graph.add_edge("audience", "hook_engineer")
     graph.add_edge("hook_engineer", "director")
@@ -92,7 +95,8 @@ def build_graph() -> StateGraph:
     graph.add_edge("voice", "visual")
     graph.add_edge("visual", "editor")
     graph.add_edge("editor", "critic")
-    graph.add_edge("critic", "publisher")
+    graph.add_edge("critic", "vision_critic")
+    graph.add_edge("vision_critic", "publisher")
     graph.add_edge("publisher", END)
 
     return graph

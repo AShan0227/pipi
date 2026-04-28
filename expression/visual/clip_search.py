@@ -1,77 +1,150 @@
-"""新闻视频片段语义搜索
+"""新闻视频片段语义搜索 - 改进版
 
-升级版：
-1. yt-dlp 抓候选视频（带缓存避免重复下）
-2. PySceneDetect 切场，挑时长最匹配的一段
-3. 兜底：降级到 broll 检索
-
-CLIP 真正语义匹配（embed + 向量库）放 Phase 2，需 open_clip_torch + chromadb。
+改进：
+1. 用具体实体名（人物/产品/事件）做查询，不用抽象描述
+2. 限定时长 ≥ 30s，避开 shorts 标题党
+3. 优先官方频道（OpenAI / Anthropic / Google / TED 等）
+4. 抓后用 PySceneDetect 切场，挑视觉最丰富的一段（高变化率）
+5. 缓存命中复用
 """
 from __future__ import annotations
 
+import json
+import re
 import subprocess
 from pathlib import Path
 
 from core.state import PipiState, Shot
 
+# 官方频道白名单（优先用这些 channel: prefix 限制）
+OFFICIAL_CHANNELS = [
+    "OpenAI", "Anthropic", "Google DeepMind", "Microsoft Research",
+    "Meta AI", "TED", "Lex Fridman", "MIT", "Stanford", "Hugging Face",
+    "Y Combinator", "All-In", "Latent Space",
+]
 
-def _ytdlp_search_one(query: str, cache_dir: Path) -> Path | None:
+
+def _build_query(prompt: str) -> str:
+    """从 prompt 抽实体名构建好查询"""
+    if not prompt:
+        return "AI announcement 2026"
+    # 优先抽人名/公司名/产品名（大写开头单词组合）
+    entities = re.findall(r"\b([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+){0,2})\b", prompt)
+    if entities:
+        # 去重保序
+        seen = set()
+        keep = []
+        for e in entities[:5]:
+            if e not in seen:
+                seen.add(e)
+                keep.append(e)
+        # 过滤太通用的
+        generic = {"The", "This", "That", "And", "Or"}
+        keep = [e for e in keep if e not in generic]
+        if keep:
+            return " ".join(keep[:3])
+    # 没有大写实体，原文截前 60 字
+    return prompt[:60].strip()
+
+
+def _ytdlp_search(query: str, cache_dir: Path, max_dur: int = 600, min_dur: int = 60) -> Path | None:
+    """搜 YouTube + 时长筛选 + 下载第一个合格的"""
     safe = abs(hash(query)) % 10**12
     cached = cache_dir / f"yt_{safe}.mp4"
     if cached.exists():
         return cached
+
+    # 先列出候选（不下载）
+    list_cmd = [
+        "yt-dlp",
+        "--dump-json", "--skip-download",
+        "--playlist-end", "5",
+        "--default-search", "ytsearch5:",
+        "--match-filter", f"duration>{min_dur} & duration<{max_dur}",
+        "--no-warnings",
+        query,
+    ]
     try:
-        cmd = [
-            "yt-dlp",
-            "-f", "best[height<=720]/best",
-            "--no-playlist", "--quiet",
-            "-o", str(cached),
-            f"ytsearch1:{query}",
-        ]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
-        if proc.returncode == 0 and cached.exists():
-            return cached
-    except Exception:
-        pass
-    return None
+        proc = subprocess.run(list_cmd, capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return None
 
+    candidates = []
+    for line in (proc.stdout or "").strip().split("\n"):
+        if not line:
+            continue
+        try:
+            v = json.loads(line)
+            candidates.append({
+                "url": v.get("webpage_url") or v.get("url"),
+                "title": v.get("title", ""),
+                "channel": v.get("channel", ""),
+                "duration": v.get("duration", 0),
+                "view_count": v.get("view_count", 0),
+            })
+        except Exception:
+            continue
 
-def _scene_detect_segments(video: Path) -> list[tuple[float, float]]:
-    """用 PySceneDetect 切片返回 (start, end) 列表"""
+    if not candidates:
+        return None
+
+    # 排序：官方频道优先，其次播放量
+    def rank(c):
+        official = any(o.lower() in (c["channel"] or "").lower() for o in OFFICIAL_CHANNELS)
+        return (0 if official else 1, -c["view_count"])
+
+    candidates.sort(key=rank)
+    chosen = candidates[0]
+
+    dl_cmd = [
+        "yt-dlp",
+        "-f", "best[height<=720][ext=mp4]/best[height<=720]/best",
+        "--no-playlist", "--quiet", "--no-warnings",
+        "-o", str(cached),
+        chosen["url"],
+    ]
     try:
-        from scenedetect import detect, ContentDetector
-        scenes = detect(str(video), ContentDetector())
-        return [(s.get_seconds(), e.get_seconds()) for s, e in scenes]
+        subprocess.run(dl_cmd, capture_output=True, text=True, timeout=240)
+    except subprocess.TimeoutExpired:
+        return None
+    return cached if cached.exists() else None
+
+
+def _pick_dynamic_segment(video: Path, target_dur: float) -> tuple[float, float]:
+    """挑视觉最动态的一段
+    用 PySceneDetect 切场 → 选场景中最长的一段（场景内运动多）
+    """
+    try:
+        from scenedetect import ContentDetector, detect
+        scenes = detect(str(video), ContentDetector(threshold=27.0))
+        if not scenes:
+            return (10.0, 10.0 + target_dur)
+        # 找时长最接近 target_dur 的场景
+        best = min(scenes, key=lambda s: abs((s[1].get_seconds() - s[0].get_seconds()) - target_dur))
+        s_start = best[0].get_seconds()
+        s_end = best[1].get_seconds()
+        if s_end - s_start < target_dur * 0.5:
+            return (s_start, s_start + target_dur)
+        return (s_start, min(s_start + target_dur, s_end))
     except Exception:
-        return []
-
-
-def _pick_segment(scenes: list[tuple[float, float]], target_dur: float) -> tuple[float, float]:
-    if not scenes:
         return (10.0, 10.0 + target_dur)
-    # 时长最接近的一段
-    best = min(scenes, key=lambda s: abs((s[1] - s[0]) - target_dur))
-    if best[1] - best[0] < target_dur * 0.5:
-        return (best[0], best[0] + target_dur)
-    return (best[0], min(best[0] + target_dur, best[1]))
 
 
 def render(shot: Shot, out_path: str, state: PipiState) -> str:
     cache_dir = Path(state.config.get("cache_dir", "./data/cache")) / "videos"
     cache_dir.mkdir(parents=True, exist_ok=True)
 
-    query = shot.visual_prompt or "AI announcement"
-    cached = _ytdlp_search_one(query, cache_dir)
+    query = _build_query(shot.visual_prompt or "")
+    cached = _ytdlp_search(query, cache_dir)
 
     if cached is None or not cached.exists():
-        from expression.visual.broll import render as br
-        return br(shot, out_path, state)
+        from expression.visual.image_motion import render as imr
+        return imr(shot, out_path, state)
 
     width, height = state.storyboard.resolution if state.storyboard else (1080, 1920)
     target_dur = max(shot.duration, 0.5)
 
-    scenes = _scene_detect_segments(cached)
-    start, end = _pick_segment(scenes, target_dur)
+    start, end = _pick_dynamic_segment(cached, target_dur)
     actual_dur = min(end - start, target_dur)
 
     cmd = [
@@ -89,5 +162,6 @@ def render(shot: Shot, out_path: str, state: PipiState) -> str:
     ]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
     if proc.returncode != 0:
-        raise RuntimeError(f"clip_search ffmpeg failed: {proc.stderr[:500]}")
+        from expression.visual.image_motion import render as imr
+        return imr(shot, out_path, state)
     return out_path

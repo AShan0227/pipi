@@ -110,7 +110,11 @@ def _ken_burns(image_path: Path, out_path: Path, *, duration: float, width: int,
 
 
 def render(shot: Shot, out_path: str, state: PipiState) -> str:
-    """主入口"""
+    """主入口
+    场景锚点：如果 shot 有 scene_anchor_id，用 visual_treatment 的 scene prompt
+    作为基础，加上 shot.visual_prompt 中的"变体后缀"（wide angle/close up 等），
+    并用同一个 seed 让画面一致
+    """
     sb = state.storyboard
     width, height = sb.resolution if sb else (1080, 1920)
     fps = sb.fps if sb else 30
@@ -119,24 +123,40 @@ def render(shot: Shot, out_path: str, state: PipiState) -> str:
     cache_dir = Path(state.config.get("cache_dir", "./data/cache")) / "images"
     cache_dir.mkdir(parents=True, exist_ok=True)
 
-    # 缓存 key 基于 visual_prompt
-    prompt_text = shot.visual_prompt or shot.caption_overlay or ""
-    cache_key = hashlib.md5(prompt_text.encode("utf-8")).hexdigest()[:16]
+    # 场景锚点：同一个 scene 用同一张底图（缓存键只用 scene_id），
+    # 不同 shot 通过不同的 Ken Burns 镜头运动产生变化
+    scene_id = getattr(shot, "scene_anchor_id", None)
+    seed = None
+    image_prompt = shot.visual_prompt or shot.caption_overlay or ""
+    cache_basis = image_prompt  # 默认用 shot 的 prompt 做缓存键
+
+    if scene_id:
+        treatment = state.brand.get("_visual_treatment") or {}
+        for sc in treatment.get("scenes", []):
+            if sc.get("id") == scene_id:
+                scene_prompt = sc.get("image_motion_prompt", "")
+                if scene_prompt:
+                    image_prompt = scene_prompt          # 用 scene 的 prompt 出图
+                    cache_basis = scene_prompt           # 同 scene 缓存命中（一张图）
+                seed = abs(hash(scene_id)) % 100000
+                break
+
+    cache_key = hashlib.md5(f"{cache_basis}|seed={seed}".encode("utf-8")).hexdigest()[:16]
     image_path = cache_dir / f"{cache_key}.jpg"
 
     if not image_path.exists():
-        enriched = _enrich_prompt_for_image(prompt_text)
-        ok = _download_image(enriched, image_path, width=1280, height=1280)
+        enriched = _enrich_prompt_for_image(image_prompt)
+        ok = _download_image(enriched, image_path, width=1280, height=1280, seed=seed)
         if not ok:
-            # 兜底：换个 seed 再试
             ok = _download_image(enriched, image_path, width=1280, height=1280, seed=random.randint(1, 100000))
         if not ok or not image_path.exists():
-            # 还不行，回落到 code_video
             from expression.visual.code_video import render as cv
             return cv(shot, out_path, state)
 
-    # Ken Burns
-    ok = _ken_burns(image_path, Path(out_path), duration=duration, width=width, height=height, fps=fps)
+    # Ken Burns - 根据 shot.shot_id 的 hash 选不同模式（同场景不同 shot 镜头不同）
+    mode_idx = abs(hash(shot.shot_id)) % len(KENBURNS_MODES)
+    ok = _ken_burns(image_path, Path(out_path), duration=duration,
+                    width=width, height=height, fps=fps, mode_idx=mode_idx)
     if not ok:
         from expression.visual.code_video import render as cv
         return cv(shot, out_path, state)

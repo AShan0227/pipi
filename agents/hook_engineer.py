@@ -54,7 +54,11 @@ def run(state: PipiState) -> PipiState:
 
     hook_edits: list[HookEdit] = []
     seg_map = {s.seg_id: s for s in script.segments}
+    if not isinstance(edits, list):
+        edits = edits.get("edits", []) if isinstance(edits, dict) else []
     for e in edits:
+        if not isinstance(e, dict):
+            continue
         seg_id = e.get("segment_id")
         if seg_id not in seg_map:
             continue

@@ -49,7 +49,8 @@ def run(state: PipiState) -> PipiState:
 
     segments = []
     valid_engines = {"code_video", "ai_gen", "broll", "clip_search",
-                     "screen_capture", "reaction", "freeze_frame", "image_motion"}
+                     "screen_capture", "reaction", "freeze_frame", "image_motion",
+                     "screenshot", "animation"}
     for s in data.get("segments", []):
         speaker_str = s.get("speaker", "narrator")
         try:

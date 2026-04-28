@@ -56,8 +56,9 @@ def evaluate(state_path: Path) -> dict:
     shots = sb.get("shots", [])
     total_shots = len(shots)
 
-    # 1) 真实画面占比
-    real_engines = {"image_motion", "clip_search", "broll", "ai_gen"}
+    # 1) 真实画面占比 - 真实/动态都算
+    real_engines = {"image_motion", "clip_search", "broll", "ai_gen",
+                    "screenshot", "animation"}
     real_count = sum(1 for sh in shots if sh.get("visual_engine") in real_engines)
     real_ratio = real_count / max(total_shots, 1)
 
@@ -117,14 +118,32 @@ def evaluate(state_path: Path) -> dict:
     crit_verdict = crit_decision.get("chosen", {}).get("verdict") if crit_decision else None
     crit_scores = crit_decision.get("chosen", {}).get("scores") if crit_decision else {}
 
-    # 8) 综合分（0-10）
+    # 7b) Vision Critic - 视觉连贯性
+    vc_decision = next(
+        (d for d in s.get("decisions", []) if d.get("decision_type") == "visual_coherence"),
+        None,
+    )
+    coherence_score = (vc_decision or {}).get("chosen", {}).get("metric_score", 0)
+    breaks_count = (vc_decision or {}).get("chosen", {}).get("breaks_count", 0)
+
+    # 7c) 场景锚点统计
+    scene_ids = set()
+    for sh in shots:
+        sid = sh.get("scene_anchor_id")
+        if sid:
+            scene_ids.add(sid)
+    scene_anchors_used = len(scene_ids)
+
+    # 8) 综合分（0-10）- 加入视觉连贯性
     score = 0.0
-    score += min(real_ratio / 0.7, 1.0) * 4              # 真画面占比 4 分
-    score += (1 - overlap_ratio) * 2                     # 字幕不重复 2 分
+    score += min(real_ratio / 0.7, 1.0) * 3              # 真画面占比 3 分
+    score += (1 - overlap_ratio) * 1                     # 字幕不重复 1 分
     score += min(avg_kb / 200, 1.0) * 1                  # 平均素材大小 1 分
     score += max(0, 1 - len(english_terms) / 10) * 1     # 英文残留 1 分
     score += (1 if ro.get("has_subtitles") else 0) * 1   # 字幕烧入 1 分
     score += max(0, 1 - errors_count / 10) * 1           # 错误少 1 分
+    score += (coherence_score / 10) * 2                  # 视觉连贯 2 分
+    score += min(scene_anchors_used / 4, 1.0) * 0.5      # 场景锚点 0.5 分
 
     return {
         "run_id": s.get("run_id"),
@@ -143,6 +162,9 @@ def evaluate(state_path: Path) -> dict:
         "errors_sample": error_msgs,
         "critic_verdict": crit_verdict,
         "critic_scores": crit_scores,
+        "coherence_score": coherence_score,
+        "visual_breaks": breaks_count,
+        "scene_anchors_used": scene_anchors_used,
         "engines_used": _engine_dist(shots),
         "score_total": round(score, 2),
     }
@@ -210,6 +232,8 @@ def main():
         print(f"   字幕: {result.get('has_subtitles')}")
         print(f"   shots: {result.get('shots_total')} | engine 分布: {result.get('engines_used', {})}")
         print(f"   真画面率: {result.get('real_ratio', 0)*100:.0f}% (目标 ≥ 70%)")
+        print(f"   场景锚点: {result.get('scene_anchors_used')} 个 (目标 ≤ 4 个连贯)")
+        print(f"   视觉连贯: {result.get('coherence_score', 0)}/10 (断裂 {result.get('visual_breaks', 0)} 处)")
         print(f"   字幕重叠率: {result.get('overlap_ratio', 0)*100:.0f}% (目标 ≤ 10%)")
         print(f"   平均素材: {result.get('avg_asset_kb')}KB (目标 ≥ 200)")
         print(f"   英文残留: {result.get('english_terms_residual')} 词 (目标 ≤ 5)")

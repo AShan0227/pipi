@@ -95,6 +95,9 @@ def run(state: PipiState) -> PipiState:
         related_drama=pack_data.get("related_drama", []),
         counter_views=pack_data.get("counter_views", []),
         screenshots=pack_data.get("screenshots_needed", []),
+        screenshot_targets=pack_data.get("screenshot_targets", []),
+        clip_search_queries=pack_data.get("clip_search_queries", []),
+        animation_data=pack_data.get("animation_data", []),
     )
     state.research_pack = pack
 

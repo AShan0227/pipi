@@ -17,7 +17,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from core.state import PipiState, Shot
-from expression.visual import ai_gen, broll, clip_search, code_video, image_motion, reactions
+from expression.visual import (
+    ai_gen, animation, broll, clip_search, code_video, image_motion, reactions, screenshot,
+)
 
 
 def _fallback_chain(shot: Shot, asset_path: Path, state: PipiState) -> None:
@@ -71,6 +73,20 @@ def generate_shot(state: PipiState, shot: Shot, out_dir: Path) -> Shot:
             except Exception as e:
                 state.add_error(agent="visual", severity="warning",
                                 message=f"clip_search 失败回落 image_motion: {e}")
+                image_motion.render(shot, str(asset_path), state)
+        elif engine == "screenshot":
+            try:
+                screenshot.render(shot, str(asset_path), state)
+            except Exception as e:
+                state.add_error(agent="visual", severity="warning",
+                                message=f"screenshot 失败回落 image_motion: {e}")
+                image_motion.render(shot, str(asset_path), state)
+        elif engine == "animation":
+            try:
+                animation.render(shot, str(asset_path), state)
+            except Exception as e:
+                state.add_error(agent="visual", severity="warning",
+                                message=f"animation 失败回落 image_motion: {e}")
                 image_motion.render(shot, str(asset_path), state)
         elif engine in ("reaction", "freeze_frame"):
             reactions.render(shot, str(asset_path), state)

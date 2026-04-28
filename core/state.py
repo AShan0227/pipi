@@ -85,16 +85,20 @@ class VideoClip(BaseModel):
 
 
 class ResearchPack(BaseModel):
-    """资料员产出 - 给编剧的"信息包"""
+    """资料员产出 - 给编剧的信息包"""
     topic_id: str
-    facts: list[str] = Field(default_factory=list)       # 关键事实
-    quotes: list[dict] = Field(default_factory=list)     # 引语 {who, text, source}
-    numbers: list[dict] = Field(default_factory=list)    # 数据 {label, value, unit, source}
-    backstory: str = ""                                  # 背景故事
-    related_drama: list[str] = Field(default_factory=list)  # 关联八卦
+    facts: list = Field(default_factory=list)            # str 或 {text, url}
+    quotes: list[dict] = Field(default_factory=list)
+    numbers: list[dict] = Field(default_factory=list)
+    backstory: str = ""
+    related_drama: list = Field(default_factory=list)    # str 或 {text, url}
     video_clips: list[VideoClip] = Field(default_factory=list)
     screenshots: list[str] = Field(default_factory=list)
-    counter_views: list[str] = Field(default_factory=list)  # 反方观点
+    counter_views: list[str] = Field(default_factory=list)
+    # v2 新增：给 director 用的具体素材建议
+    screenshot_targets: list[dict] = Field(default_factory=list)   # [{url, purpose}]
+    clip_search_queries: list[dict] = Field(default_factory=list)  # [{query, purpose}]
+    animation_data: list[dict] = Field(default_factory=list)       # [{chart, data, unit, ...}]
 
 
 # ============== 脚本 / 分镜 ==============
@@ -181,7 +185,10 @@ class Shot(BaseModel):
     visual_engine: str                           # code_video/ai_gen/broll/clip_search...
     visual_prompt: str = ""                      # 给生成器的描述
     asset_path: str | None = None                # 渲染后的素材路径
-    asset_status: Literal["pending", "generating", "ready", "failed"] = "pending"
+    asset_status: str = "pending"
+    # 场景锚点（新增 - director v4）
+    scene_anchor_id: str | None = None           # 来自 visual_treatment.scenes
+    scene_position: str | None = None            # establish/continue/climax/exit/insert
     # 综艺装饰
     caption_overlay: str | None = None
     sfx_overlay: list[str] = Field(default_factory=list)

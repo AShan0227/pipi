@@ -4,16 +4,19 @@ from agents import (
     scout,
     trend,
     researcher,
+    visual_treatment,
     screenwriter,
     audience,
     hook_engineer,
     director,
     editor,
     critic,
+    vision_critic,
     publisher,
 )
 
 __all__ = [
-    "producer", "scout", "trend", "researcher", "screenwriter",
-    "audience", "hook_engineer", "director", "editor", "critic", "publisher",
+    "producer", "scout", "trend", "researcher", "visual_treatment", "screenwriter",
+    "audience", "hook_engineer", "director", "editor", "critic",
+    "vision_critic", "publisher",
 ]
