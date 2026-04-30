@@ -85,18 +85,43 @@ def _styles(brand: dict):
     }
 
 
-def _word_timestamps_whisper(audio_path: str, language: str = "zh") -> list[dict]:
-    """faster-whisper 词级时间戳"""
-    try:
-        from faster_whisper import WhisperModel
-    except ImportError:
+_WHISPER_MODEL = None
+_WHISPER_LOCK = None
+
+
+def _get_whisper_model():
+    """单例 - 复用 model 避免重复加载"""
+    global _WHISPER_MODEL, _WHISPER_LOCK
+    if _WHISPER_LOCK is None:
+        from threading import Lock
+        _WHISPER_LOCK = Lock()
+    if _WHISPER_MODEL is not None:
+        return _WHISPER_MODEL
+    with _WHISPER_LOCK:
+        if _WHISPER_MODEL is not None:
+            return _WHISPER_MODEL
+        try:
+            from faster_whisper import WhisperModel
+        except ImportError:
+            return None
+        # tiny 模型最快（CPU 几秒搞定一段）
+        model_name = os.getenv("WHISPERX_MODEL", "tiny")
+        try:
+            _WHISPER_MODEL = WhisperModel(model_name, device="cpu", compute_type="int8")
+        except Exception:
+            _WHISPER_MODEL = None
+        return _WHISPER_MODEL
+
+
+def _word_timestamps_whisper(audio_path: str, language: str = "zh", timeout_seconds: float = 30.0) -> list[dict]:
+    """faster-whisper 词级时间戳 - 单例 model + timeout"""
+    model = _get_whisper_model()
+    if model is None:
         return []
-    model_name = os.getenv("WHISPERX_MODEL", "small")
     try:
-        model = WhisperModel(model_name, device="cpu", compute_type="int8")
         segments, _info = model.transcribe(
             audio_path, language=language,
-            word_timestamps=True, vad_filter=True,
+            word_timestamps=True, vad_filter=True, beam_size=1,
         )
         out = []
         for seg in segments:
