@@ -25,13 +25,21 @@ class APIQuota:
 
 # 默认池配置（可在 config 中 override）
 DEFAULT_POOL: dict[str, APIQuota] = {
-    "happyhorse": APIQuota("happyhorse", daily_limit=0, cost_per_call_yuan=0.5, quality_score=1.00),
-    "kling":      APIQuota("kling",      daily_limit=66, cost_per_call_yuan=0.0, quality_score=0.90),
-    "vidu":       APIQuota("vidu",       daily_limit=10, cost_per_call_yuan=0.0, quality_score=0.85),
-    "hailuo":     APIQuota("hailuo",     daily_limit=3,  cost_per_call_yuan=0.0, quality_score=0.80),
-    "seedance":   APIQuota("seedance",   daily_limit=0,  cost_per_call_yuan=0.7, quality_score=0.95),
-    # 本地 (无 daily limit, 0 钱)
-    "ltx_local":  APIQuota("ltx_local",  daily_limit=0,  cost_per_call_yuan=0.0, quality_score=0.70),
+    "happyhorse": APIQuota("happyhorse", daily_limit=0, cost_per_call_yuan=0.5, quality_score=1.00,
+                            enabled=bool(os.getenv("HAPPYHORSE_API_KEY"))),
+    "kling":      APIQuota("kling",      daily_limit=66, cost_per_call_yuan=0.0, quality_score=0.90,
+                            enabled=bool(os.getenv("KLING_API_KEY"))),
+    "vidu":       APIQuota("vidu",       daily_limit=10, cost_per_call_yuan=0.0, quality_score=0.85,
+                            enabled=bool(os.getenv("VIDU_API_KEY"))),
+    "hailuo":     APIQuota("hailuo",     daily_limit=3,  cost_per_call_yuan=0.0, quality_score=0.80,
+                            enabled=bool(os.getenv("HAILUO_API_KEY") or os.getenv("MINIMAX_API_KEY"))),
+    "seedance":   APIQuota("seedance",   daily_limit=0,  cost_per_call_yuan=0.7, quality_score=0.95,
+                            enabled=bool(os.getenv("SEEDANCE_API_KEY"))),
+    "ltx_local":  APIQuota("ltx_local",  daily_limit=0,  cost_per_call_yuan=0.0, quality_score=0.70,
+                            enabled=False),  # 需要单独安装 ltx-video CLI
+    "cogvideox_local": APIQuota("cogvideox_local", daily_limit=0, cost_per_call_yuan=0.0,
+                                quality_score=0.75,
+                                enabled=os.getenv("PIPI_COGVIDEOX_ENABLE", "0") == "1"),
 }
 
 

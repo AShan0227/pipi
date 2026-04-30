@@ -123,25 +123,34 @@ def render(shot: Shot, out_path: str, state: PipiState) -> str:
     cache_dir = Path(state.config.get("cache_dir", "./data/cache")) / "images"
     cache_dir.mkdir(parents=True, exist_ok=True)
 
-    # 场景锚点：同一个 scene 用同一张底图（缓存键只用 scene_id），
-    # 不同 shot 通过不同的 Ken Burns 镜头运动产生变化
+    # v2 场景锚点（2026-04-30）:
+    # scene 提供"风格底色"（光线/调色/材质），shot 提供"具体主题"
+    # final_prompt = shot_subject + scene_style_keywords
+    # 同 scene 共享 seed → 不同 shot 不同主题但风格一致
     scene_id = getattr(shot, "scene_anchor_id", None)
     seed = None
-    image_prompt = shot.visual_prompt or shot.caption_overlay or ""
-    cache_basis = image_prompt  # 默认用 shot 的 prompt 做缓存键
+    shot_subject = (shot.visual_prompt or shot.caption_overlay or "").strip()
+    scene_style = ""
 
     if scene_id:
         treatment = state.brand.get("_visual_treatment") or {}
         for sc in treatment.get("scenes", []):
             if sc.get("id") == scene_id:
-                scene_prompt = sc.get("image_motion_prompt", "")
-                if scene_prompt:
-                    image_prompt = scene_prompt          # 用 scene 的 prompt 出图
-                    cache_basis = scene_prompt           # 同 scene 缓存命中（一张图）
+                # v2 字段：style_keywords（兼容老的 image_motion_prompt 字段）
+                scene_style = sc.get("style_keywords", "") or sc.get("image_motion_prompt", "")
                 seed = abs(hash(scene_id)) % 100000
                 break
 
-    cache_key = hashlib.md5(f"{cache_basis}|seed={seed}".encode("utf-8")).hexdigest()[:16]
+    # 合成最终 prompt
+    if shot_subject and scene_style:
+        image_prompt = f"{shot_subject}, {scene_style}"
+    elif scene_style:
+        image_prompt = scene_style
+    else:
+        image_prompt = shot_subject or "abstract AI tech illustration, cinematic"
+
+    # 缓存键基于 (subject, style, seed) - 不同 shot 不同主题 = 不同图
+    cache_key = hashlib.md5(f"{image_prompt}|seed={seed}".encode("utf-8")).hexdigest()[:16]
     image_path = cache_dir / f"{cache_key}.jpg"
 
     if not image_path.exists():
