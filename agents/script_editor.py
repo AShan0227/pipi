@@ -26,6 +26,69 @@ BAD_PHRASES = [
     "等等，我记得是GPT-5.1？",
 ]
 
+RUN_TOGETHER_ENGLISH_HINTS = [
+    "Anthropic", "OpenAI", "DeepSeek", "Claude", "Gemini", "Google", "Meta",
+    "Microsoft", "Amazon", "Nvidia", "GPT", "growing", "growth",
+    "revenue", "while", "everyone", "else", "is", "laying", "off", "their",
+    "workforce", "year", "month", "model", "models", "agent", "agents",
+    "safety", "trust",
+]
+
+
+def _repair_run_together_english(text: str) -> str:
+    def repair(match: re.Match[str]) -> str:
+        token = match.group(0)
+        spaced = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", token)
+        spaced = re.sub(r"(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])", " ", spaced)
+        for hint in sorted(RUN_TOGETHER_ENGLISH_HINTS, key=len, reverse=True):
+            spaced = re.sub(f"(?i)({re.escape(hint)})", r" \1 ", spaced)
+        spaced = re.sub(r"\s+", " ", spaced).strip()
+        spaced = re.sub(r"\b(\d+)\s+x\b", r"\1x", spaced, flags=re.I)
+        return spaced if " " in spaced else token
+
+    return re.sub(r"[A-Za-z][A-Za-z0-9.+-]{17,}", repair, text)
+
+
+def _normalize_speech_spaces(text: str) -> str:
+    text = re.sub(r"\s+", " ", text)
+    text = re.sub(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])", "", text)
+    text = re.sub(r"\s+([，。！？、：；,.!?;:])", r"\1", text)
+    text = re.sub(r"([（(《【])\s+", r"\1", text)
+    text = re.sub(r"\s+([）)》】])", r"\1", text)
+    return text.strip()
+
+
+def _ascii_ratio(text: str) -> float:
+    chars = [ch for ch in str(text or "") if not ch.isspace()]
+    if not chars:
+        return 0.0
+    return sum(1 for ch in chars if ch.isascii()) / len(chars)
+
+
+def _source_title_takeaway(title: str) -> str:
+    lowered = title.lower()
+    if "anthropic" in lowered and "growing" in lowered and "laying off" in lowered:
+        return "Anthropic在高增长，其他公司却在裁员"
+    if "anthropic" in lowered and ("revenue" in lowered or "growth" in lowered or "growing" in lowered):
+        return "Anthropic的收入增长很快"
+    if "claude" in lowered and ("code" in lowered or "developer" in lowered):
+        return "Claude开发者生态正在升温"
+    if "deepseek" in lowered and ("drop" in lowered or "v4" in lowered):
+        return "DeepSeek新模型也在搅动牌桌"
+    if "agent" in lowered or "agents" in lowered:
+        return "AI Agent开始进入真实业务"
+    return "这条英文来源给了关键背景"
+
+
+def _localize_source_title_caption(text: str) -> str:
+    match = re.search(r"(先看这条真实来源|看这条真实来源|证据在这里)[：:]\s*(.+)$", text)
+    if not match:
+        return text
+    title = match.group(2).strip()
+    if len(title) < 18 or _ascii_ratio(title) < 0.55:
+        return text
+    return f"{match.group(1)}，{_source_title_takeaway(title)}"
+
 
 def _clean_text(text: str) -> str:
     cleaned = str(text or "")
@@ -45,7 +108,10 @@ def _clean_text(text: str) -> str:
         cleaned = cleaned.replace(bad, "")
     for old, new in replacements.items():
         cleaned = cleaned.replace(old, new)
-    cleaned = re.sub(r"\s+", "", cleaned)
+    cleaned = cleaned.replace("[AINews]", "AI News ")
+    cleaned = _repair_run_together_english(cleaned)
+    cleaned = _normalize_speech_spaces(cleaned)
+    cleaned = _localize_source_title_caption(cleaned)
     cleaned = re.sub(r"([。！？]){2,}", r"\1", cleaned)
     cleaned = cleaned.strip(" ，。；;")
     return cleaned

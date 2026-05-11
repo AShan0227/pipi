@@ -369,6 +369,16 @@ def test_script_editor_softens_over_absolute_leaderboard_claims():
     assert script_editor._clean_text("所有排行榜都是误导。排行榜造假论文。") == "全球排行榜可能会误导。排行榜质疑论文"
 
 
+def test_script_editor_preserves_english_spaces_and_repairs_source_titles():
+    text = script_editor._clean_text(
+        "先看这条真实来源：[AINews]Anthropicgrowing10x/yearwhileeveryoneelseislayingoff10oftheirworkforce"
+    )
+
+    assert text == "先看这条真实来源，Anthropic在高增长，其他公司却在裁员"
+    assert "Anthropicgrowing" not in text
+    assert "yearwhile" not in text
+
+
 def test_script_editor_partial_segment_updates_do_not_drop_rest():
     script = Script(
         topic_id="topic",

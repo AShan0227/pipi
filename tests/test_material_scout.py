@@ -110,6 +110,18 @@ def test_material_scout_builds_material_pack_and_enriches_research_pack(tmp_path
     assert any(d.agent == "material_scout" for d in updated.decisions)
 
 
+def test_fetch_article_skips_video_platform_pages(tmp_path):
+    asset = material_scout._fetch_article_asset(
+        "https://www.youtube.com/watch?v=abc123",
+        "公开视频候选",
+        tmp_path,
+    )
+
+    assert asset.status == "skipped"
+    assert asset.provider == "video_page"
+    assert asset.metadata["skip_reason"] == "video_platform_page"
+
+
 def test_material_scout_rewrites_openyak_to_visual_ai_queries():
     item = SourceItem(
         source="github_trending",

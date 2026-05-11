@@ -4,7 +4,13 @@ import pysubs2
 
 from core.state import PipiState, Script, Segment, Shot, Speaker, Storyboard, VoiceClip
 from rendering import subtitle
-from rendering.subtitle import _chunk_caption_text, _word_caption_events, build_ass_from_state, inter_segment_gap_seconds
+from rendering.subtitle import (
+    _chunk_caption_text,
+    _visible_len,
+    _word_caption_events,
+    build_ass_from_state,
+    inter_segment_gap_seconds,
+)
 from rendering.timeline import _shots_by_segment
 
 
@@ -235,6 +241,39 @@ def test_caption_chunker_merges_short_orphan_fragments():
 
     assert "这种10" not in chunks
     assert any("10倍增长" in chunk for chunk in chunks)
+
+
+def test_caption_chunker_splits_run_together_english_titles():
+    text = "Anthropicgrowing10xyearwhileeveryoneelseislayingoff10oftheirworkforce"
+    chunks = _chunk_caption_text(text, max_len=10)
+
+    assert not any("Anthropicgrowing" in chunk for chunk in chunks)
+    assert all(_visible_len(chunk) <= 12 for chunk in chunks)
+    assert any("Anthropic" in chunk for chunk in chunks)
+
+
+def test_word_caption_events_keep_english_word_spaces():
+    words = [
+        {"word": "Anthropic", "start": 0.0, "end": 0.22},
+        {"word": "growing", "start": 0.23, "end": 0.42},
+        {"word": "10x", "start": 0.43, "end": 0.58},
+        {"word": "year", "start": 0.59, "end": 0.74},
+        {"word": "while", "start": 0.75, "end": 0.9},
+        {"word": "everyone", "start": 0.91, "end": 1.12},
+    ]
+
+    events = _word_caption_events(
+        words,
+        segment_start_ms=0,
+        segment_duration_ms=1800,
+        max_len=10,
+        pause_ms=360,
+    )
+
+    texts = [text for _start, _end, text in events]
+    assert texts
+    assert not any("Anthropicgrowing" in text for text in texts)
+    assert all(_visible_len(text) <= 12 for text in texts)
 
 
 def test_word_caption_events_follow_real_speech_pauses():

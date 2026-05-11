@@ -377,6 +377,18 @@ def _extract_html(html: str, url: str) -> tuple[str, str, str]:
 
 def _fetch_article_asset(url: str, purpose: str, out_dir: Path) -> MaterialAsset:
     out_dir.mkdir(parents=True, exist_ok=True)
+    host = _host(url)
+    if host in _VIDEO_URL_BLOCKED_HOSTS:
+        return MaterialAsset(
+            kind="article",
+            provider="video_page",
+            source_url=url,
+            title=host,
+            description="视频平台页面不做正文抓取；交给 video_query/source video 流程处理。",
+            purpose=purpose,
+            status="skipped",
+            metadata={"host": host, "skip_reason": "video_platform_page"},
+        )
     article_path = out_dir / f"{_sha(url)}.md"
     if article_path.exists() and article_path.stat().st_size > 200:
         title = article_path.read_text(encoding="utf-8", errors="ignore").splitlines()[0].lstrip("# ").strip()

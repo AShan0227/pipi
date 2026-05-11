@@ -39,6 +39,7 @@ data/knowledge/briefings/
 data/knowledge/*.db
 data/knowledge/*.db-*
 data/knowledge/vector_store/
+data/batches/full_chain_10x*/
 data/library/bgm/_synth_*.mp3
 telemetry/traces/
 evals/runs/

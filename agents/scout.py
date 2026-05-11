@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from core.news_filters import filter_and_rank_source_items
@@ -15,6 +16,18 @@ def _dedup_key(item: SourceItem) -> str:
     return hashlib.md5(
         (item.url + "::" + (item.title or "")).encode("utf-8")
     ).hexdigest()
+
+
+def _is_soft_source_error(name: str, error: Exception) -> bool:
+    """Some upstream feeds are optional and rate-limit often.
+
+    A temporary arXiv 429 should be visible in decisions, but it should not make
+    a successful multi-source production run look failed.
+    """
+    text = str(error)
+    if name == "arxiv" and re.search(r"\b429\b|Too Many Requests", text, flags=re.I):
+        return True
+    return False
 
 
 def run(state: PipiState) -> PipiState:
@@ -42,6 +55,15 @@ def run(state: PipiState) -> PipiState:
             try:
                 items = fut.result(timeout=120)
             except Exception as e:
+                if _is_soft_source_error(name, e):
+                    state.add_decision(
+                        agent="scout",
+                        decision_type="source_fetch_skipped",
+                        chosen={"source": name, "reason": str(e)[:220]},
+                        rationale="上游限流，保留其他来源继续完整链路；不计入 state.errors。",
+                        confidence=0.82,
+                    )
+                    continue
                 state.add_error(agent="scout", message=f"{name}: {e}", severity="warning")
                 continue
             for it in items:

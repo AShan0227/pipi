@@ -269,6 +269,181 @@ def test_script_echo_html_anim_card_is_replaced_before_render():
     assert "表面看" not in storyboard.shots[1].visual_prompt
 
 
+def test_text_metric_html_anim_card_is_replaced_before_render():
+    script = Script(
+        topic_id="topic_1",
+        title="AI daily news",
+        hook="",
+        segments=[
+            Segment(seg_id="seg_source", order=1, purpose="evidence", text="当天真实来源截图在这里"),
+            Segment(
+                seg_id="seg_metric",
+                order=2,
+                purpose="data",
+                text="一边是10倍级别的增长叙事，另一边是10%的信任危机",
+            ),
+        ],
+        outro="",
+    )
+    storyboard = Storyboard(
+        script_id=script.script_id,
+        shots=[
+            Shot(
+                shot_id="shot_real",
+                segment_id="seg_source",
+                order=1,
+                duration=4,
+                visual_engine="screenshot",
+                visual_prompt='{"kind":"web_screenshot","local_path":"/tmp/source.png","title":"真实来源"}',
+            ),
+            Shot(
+                shot_id="shot_metric",
+                segment_id="seg_metric",
+                order=2,
+                duration=4,
+                visual_engine="html_anim",
+                visual_prompt=director_module.dump_visual_spec(
+                    "data_card",
+                    kicker="信息补充",
+                    title="一边是10倍级别的增长叙事",
+                    metrics={"10倍": "10倍", "10%": "10%"},
+                    items=["10倍", "10%", "信息补充"],
+                ),
+            ),
+        ],
+    )
+
+    report = _replace_weak_html_anim_cards(storyboard, script)
+
+    assert report["weak_html_anim_cards_replaced"] == 1
+    assert storyboard.shots[1].visual_engine == "screenshot"
+    assert "source.png" in storyboard.shots[1].visual_prompt
+
+
+def test_text_metric_html_anim_card_without_real_material_becomes_animation():
+    script = Script(
+        topic_id="topic_1",
+        title="AI daily news",
+        hook="",
+        segments=[
+            Segment(
+                seg_id="seg_metric",
+                order=1,
+                purpose="data",
+                text="一边是10倍级别的增长叙事，另一边是10%的信任危机",
+            ),
+        ],
+        outro="",
+    )
+    storyboard = Storyboard(
+        script_id=script.script_id,
+        shots=[
+            Shot(
+                shot_id="shot_metric",
+                segment_id="seg_metric",
+                order=1,
+                duration=4,
+                visual_engine="html_anim",
+                visual_prompt=director_module.dump_visual_spec(
+                    "data_card",
+                    kicker="信息补充",
+                    title="一边是10倍级别的增长叙事",
+                    metrics={"10倍": "10倍", "10%": "10%"},
+                    items=["10倍", "10%", "信息补充"],
+                ),
+            ),
+        ],
+    )
+
+    report = _replace_weak_html_anim_cards(storyboard, script)
+
+    assert report["weak_html_anim_cards_downgraded"] == 1
+    assert storyboard.shots[0].visual_engine == "animation"
+    assert "信息补充" not in storyboard.shots[0].visual_prompt
+
+
+def test_single_sided_compare_html_anim_card_is_replaced():
+    script = Script(
+        topic_id="topic_1",
+        title="AI daily news",
+        hook="",
+        segments=[
+            Segment(seg_id="seg_source", order=1, purpose="evidence", text="当天真实视频素材"),
+            Segment(seg_id="seg_compare", order=2, purpose="setup", text="Anthropic 的增长叙事需要放回真实来源里看"),
+        ],
+        outro="",
+    )
+    storyboard = Storyboard(
+        script_id=script.script_id,
+        shots=[
+            Shot(
+                shot_id="shot_real",
+                segment_id="seg_source",
+                order=1,
+                duration=4,
+                visual_engine="broll",
+                visual_prompt='{"kind":"semantic_clip","local_path":"/tmp/source.mp4","title":"真实视频"}',
+            ),
+            Shot(
+                shot_id="shot_compare",
+                segment_id="seg_compare",
+                order=2,
+                duration=4,
+                visual_engine="html_anim",
+                visual_prompt=director_module.dump_visual_spec(
+                    "compare_card",
+                    kicker="信息补充",
+                    title="Anthropic / 信息补充",
+                    items=["Anthropic", "信息补充"],
+                ),
+            ),
+        ],
+    )
+
+    report = _replace_weak_html_anim_cards(storyboard, script)
+
+    assert report["weak_html_anim_cards_replaced"] == 1
+    assert storyboard.shots[1].visual_engine == "broll"
+    assert "source.mp4" in storyboard.shots[1].visual_prompt
+
+
+def test_transition_card_is_not_protected_by_segment_metrics():
+    script = Script(
+        topic_id="topic_1",
+        title="AI daily news",
+        hook="",
+        segments=[
+            Segment(seg_id="seg_metric", order=1, purpose="data", text="当然，10x/year也别直接脑补成长期利润"),
+        ],
+        outro="",
+    )
+    storyboard = Storyboard(
+        script_id=script.script_id,
+        shots=[
+            Shot(
+                shot_id="shot_bridge",
+                segment_id="seg_metric",
+                order=1,
+                duration=4,
+                visual_engine="html_anim",
+                visual_prompt=director_module.dump_visual_spec(
+                    "transition_card",
+                    kicker="信息补充",
+                    title="但真正",
+                    body="但真正",
+                    items=[],
+                ),
+            ),
+        ],
+    )
+
+    report = _replace_weak_html_anim_cards(storyboard, script)
+
+    assert report["weak_html_anim_cards_downgraded"] == 1
+    assert storyboard.shots[0].visual_engine == "animation"
+    assert "信息补充" not in storyboard.shots[0].visual_prompt
+
+
 def test_short_keyword_transition_card_without_source_is_replaced():
     script = Script(
         topic_id="topic_1",

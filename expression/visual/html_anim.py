@@ -268,17 +268,34 @@ def _legacy_visual_spec(prompt: str | None) -> VisualSpec | None:
     if not isinstance(data, dict):
         return None
     kind = str(data.get("kind") or data.get("component") or "").strip()
+    template = str(data.get("template") or "").strip()
+    template_map = {
+        "compare_matrix": "compare_card",
+        "comparison": "compare_card",
+        "checklist": "process_card",
+        "steps": "process_card",
+        "process": "process_card",
+        "takeaway": "takeaway_card",
+        "data": "data_card",
+    }
     component = kind if kind in {"transition_card", "process_card", "data_card", "compare_card", "takeaway_card"} else ""
     if not component:
+        component = template_map.get(template, "")
+    if not component:
         return None
-    items = data.get("items") or data.get("steps") or []
+    items = data.get("items") or data.get("steps") or data.get("rows") or data.get("callouts") or []
     metrics = data.get("metrics") or data.get("data") or {}
+    if not isinstance(metrics, dict) and isinstance(data.get("columns"), list):
+        metrics = {"columns": data.get("columns")}
+    body = data.get("body") or data.get("summary") or ""
+    if not body and isinstance(data.get("rows"), list):
+        body = "；".join(" / ".join(str(cell) for cell in row) if isinstance(row, list) else str(row) for row in data["rows"][:3])
     return VisualSpec(
         component=component,  # type: ignore[arg-type]
         kicker=sanitize_public_text(data.get("kicker") or ("逻辑推进" if component == "process_card" else "信息补充")),
         title=sanitize_public_text(data.get("title") or "换个角度看"),
         subtitle=sanitize_public_text(data.get("subtitle") or ""),
-        body=sanitize_public_text(data.get("body") or data.get("summary") or ""),
+        body=sanitize_public_text(body),
         metrics=metrics if isinstance(metrics, dict) else {},
         items=items if isinstance(items, list) else [],
     )

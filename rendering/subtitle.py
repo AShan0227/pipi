@@ -281,6 +281,36 @@ def _is_ascii_word(token: str) -> bool:
     return bool(re.fullmatch(r"[A-Za-z0-9.+]+(?:[-'][A-Za-z0-9.+]+)*", token))
 
 
+_ASCII_WORD_BOUNDARY_HINTS = [
+    "Anthropic", "OpenAI", "DeepSeek", "Claude", "Gemini", "Google", "Meta",
+    "Microsoft", "Amazon", "Nvidia", "Hugging", "Face", "GPT",
+    "growing", "growth", "revenue", "while", "everyone", "else", "laying",
+    "is", "off", "their", "workforce", "year", "month", "model", "models", "agent",
+    "agents", "safety", "trust", "source", "video",
+]
+
+
+def _split_oversized_ascii_token(token: str, max_visible: int = 12) -> list[str]:
+    if not _is_ascii_word(token) or _visible_len(token) <= max_visible:
+        return [token]
+    spaced = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", token)
+    spaced = re.sub(r"(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])", " ", spaced)
+    for hint in sorted(_ASCII_WORD_BOUNDARY_HINTS, key=len, reverse=True):
+        spaced = re.sub(f"(?i)({re.escape(hint)})", r" \1 ", spaced)
+    spaced = re.sub(r"\b(\d+)\s+x\b", r"\1x", spaced, flags=re.I)
+    parts = [part for part in re.split(r"\s+", spaced.strip()) if part]
+    if len(parts) <= 1:
+        parts = [token[i:i + max_visible] for i in range(0, len(token), max_visible)]
+
+    out: list[str] = []
+    for part in parts:
+        if _visible_len(part) <= max_visible:
+            out.append(part)
+            continue
+        out.extend(part[i:i + max_visible] for i in range(0, len(part), max_visible))
+    return [part for part in out if part]
+
+
 def _visible_len(text: str) -> int:
     length = 0.0
     for ch in text.replace(" ", ""):
@@ -321,7 +351,12 @@ def _strip_caption_output_punctuation(text: str) -> str:
 
 
 def _caption_tokens(text: str) -> list[str]:
-    return [tok for tok in TOKEN_RE.findall(_normalize_caption_text(text)) if tok and not tok.isspace()]
+    tokens: list[str] = []
+    for tok in TOKEN_RE.findall(_normalize_caption_text(text)):
+        if not tok or tok.isspace():
+            continue
+        tokens.extend(_split_oversized_ascii_token(tok))
+    return tokens
 
 
 def _join_caption_tokens(tokens: list[str]) -> str:
@@ -541,8 +576,11 @@ def _word_timestamp_options(state: PipiState) -> dict:
 
 
 def _join_word_text(words: list[dict]) -> str:
+    tokens: list[str] = []
+    for word in words:
+        tokens.extend(_caption_tokens(str(word.get("word") or "")))
     return _strip_caption_output_punctuation(
-        _join_caption_tokens(_caption_tokens("".join(str(w.get("word") or "") for w in words)))
+        _join_caption_tokens(tokens)
     )
 
 

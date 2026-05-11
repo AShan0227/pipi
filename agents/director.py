@@ -1198,6 +1198,19 @@ def _is_weak_card_token(value: object) -> bool:
     return False
 
 
+def _meaningful_card_items(items: list[object]) -> list[str]:
+    out: list[str] = []
+    for item in items or []:
+        text = sanitize_public_text(item).strip(" ，。！？!?:：;；、")
+        if not text or _is_weak_card_token(text):
+            continue
+        key = _compact_screen_text(text)
+        if not key or any(_compact_screen_text(prev) == key for prev in out):
+            continue
+        out.append(text)
+    return out
+
+
 def _compact_screen_text(value: object) -> str:
     text = sanitize_public_text(value)
     text = re.sub(r"[\s，。！？!?:：;；、,.\"'“”‘’（）()《》【】\[\]\-_/]+", "", text)
@@ -1206,7 +1219,14 @@ def _compact_screen_text(value: object) -> str:
 
 def _is_script_echo_html_anim_card(spec, segment: object | None, *, items_are_weak: bool) -> bool:
     """Detect text-only cards that merely repeat the narration/subtitle text."""
-    if spec.component not in {"compare_card", "transition_card", "process_card", "takeaway_card", "material_gap_card"}:
+    if spec.component not in {
+        "compare_card",
+        "data_card",
+        "transition_card",
+        "process_card",
+        "takeaway_card",
+        "material_gap_card",
+    }:
         return False
 
     kicker = sanitize_public_text(spec.kicker).strip()
@@ -1233,6 +1253,15 @@ def _is_script_echo_html_anim_card(spec, segment: object | None, *, items_are_we
     return short_text_card and (duplicates_itself or echoes_segment or generic_title or lonely_short_title)
 
 
+def _spec_visible_text(spec) -> str:
+    metric_text = " ".join(f"{k} {v}" for k, v in (spec.metrics or {}).items())
+    item_text = " ".join(str(item or "") for item in (spec.items or []))
+    return " ".join(
+        str(part or "")
+        for part in [spec.kicker, spec.title, spec.subtitle, spec.body, metric_text, item_text]
+    )
+
+
 def _spec_has_meaningful_metrics(spec, segment: object | None) -> bool:
     metric_text = " ".join(
         str(part or "")
@@ -1247,6 +1276,56 @@ def _spec_has_meaningful_metrics(spec, segment: object | None) -> bool:
     return bool(_meaningful_metric_values(metric_text))
 
 
+def _is_unsupported_text_metric_card(spec, segment: object | None, *, items_are_weak: bool) -> bool:
+    """Reject number cards that are really subtitle echoes with no source.
+
+    Those cards were the source of the large "信息补充"/"最后记住" boxes the user
+    kept seeing. Real data visualizations should either have a source attached
+    or be rendered by the animation engine, not by a text-heavy html card.
+    """
+    if spec.component != "data_card":
+        return False
+    if (spec.source_url or "").strip() or (spec.source_name or "").strip():
+        return False
+
+    segment_text = _compact_screen_text(getattr(segment, "text", "") if segment else "")
+    title_key = _compact_screen_text(spec.title)
+    body_key = _compact_screen_text(spec.body)
+    kicker_is_generic = _is_weak_card_token(spec.kicker)
+    title_echoes_script = bool(segment_text and title_key and title_key in segment_text)
+    body_echoes_script = bool(segment_text and body_key and body_key in segment_text)
+    metric_values = _meaningful_metric_values(_spec_visible_text(spec), limit=4)
+    only_tiny_metric_labels = bool(metric_values) and all(len(_compact_screen_text(v)) <= 8 for v in metric_values)
+    short_or_echo_card = max(len(title_key), len(body_key), 0) <= 26 or title_echoes_script or body_echoes_script
+    return kicker_is_generic and short_or_echo_card and (items_are_weak or only_tiny_metric_labels)
+
+
+def _metric_animation_prompt_from_spec(spec, segment: object | None) -> str:
+    title = compact_text(spec.title or getattr(segment, "text", "") or "关键数字", 34)
+    metrics = _meaningful_metric_values(_spec_visible_text(spec), limit=3)
+    if len(metrics) >= 2:
+        return json.dumps(
+            {
+                "chart": "compare",
+                "title": title,
+                "items": [{"label": value, "value": value} for value in metrics[:3]],
+                "motif": "signal_spike",
+            },
+            ensure_ascii=False,
+        )
+    value = metrics[0] if metrics else compact_text(title, 8)
+    return json.dumps(
+        {
+            "chart": "counter",
+            "data": {"target": value},
+            "unit": "",
+            "title": title,
+            "motif": "signal_spike",
+        },
+        ensure_ascii=False,
+    )
+
+
 def _is_weak_html_anim_card(shot: Shot, segment: object | None) -> bool:
     if shot.visual_engine != "html_anim":
         return False
@@ -1255,7 +1334,7 @@ def _is_weak_html_anim_card(shot: Shot, segment: object | None) -> bool:
         return False
 
     has_source = bool((spec.source_url or "").strip() or (spec.source_name or "").strip())
-    has_metrics = _spec_has_meaningful_metrics(spec, segment)
+    has_metrics = _spec_has_meaningful_metrics(spec, None)
     items = list(spec.items or [])
     items_are_weak = not items or all(_is_weak_card_token(item) for item in items)
     body = sanitize_public_text(spec.body).strip()
@@ -1264,6 +1343,11 @@ def _is_weak_html_anim_card(shot: Shot, segment: object | None) -> bool:
 
     if spec.component == "data_card" and not has_metrics:
         return True
+    if _is_unsupported_text_metric_card(spec, segment, items_are_weak=items_are_weak):
+        return True
+    if spec.component == "compare_card" and not has_source and not has_metrics:
+        if len(_meaningful_card_items(items)) < 2:
+            return True
     if spec.component == "compare_card" and not has_source and not has_metrics and items_are_weak:
         return True
     if title and _CALENDAR_NUMBER_RE.search(title) and not has_metrics and not has_source:
@@ -1329,6 +1413,17 @@ def _replace_weak_html_anim_cards(storyboard: Storyboard, script: Script) -> dic
         if replacement:
             _replace_shot_with_factual_visual(shot, replacement)
             replaced += 1
+            continue
+        spec = parse_visual_spec(shot.visual_prompt)
+        if spec and _spec_has_meaningful_metrics(spec, segment):
+            shot.visual_engine = "animation"
+            shot.visual_prompt = _metric_animation_prompt_from_spec(spec, segment)
+            shot.caption_overlay = ""
+            shot.transition_in = "cut"
+            shot.transition_out = "cut"
+            shot.asset_path = ""
+            shot.asset_status = "planned"
+            downgraded += 1
             continue
         shot.visual_engine = "image_motion"
         shot.visual_prompt = _context_visual_prompt(getattr(segment, "text", "") if segment else "", "")

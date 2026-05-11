@@ -69,3 +69,16 @@ def test_legacy_html_anim_prompt_is_converted_to_visual_spec():
     assert spec.component == "process_card"
     assert spec.title == "AI 安全清单"
     assert spec.items == ["检查监控阈值", "设置回滚策略"]
+
+
+def test_legacy_template_prompt_is_converted_to_visual_spec():
+    spec = _legacy_visual_spec(
+        '{"schema":"pipi.v1","template":"compare_matrix","title":"追平 Benchmark ≠ 追平系统",'
+        '"columns":["模型分数","系统能力"],'
+        '"rows":[["回答更强","工具链"],["跑分接近","部署能力"]]}'
+    )
+
+    assert spec is not None
+    assert spec.component == "compare_card"
+    assert spec.title == "追平 Benchmark ≠ 追平系统"
+    assert spec.items == [["回答更强", "工具链"], ["跑分接近", "部署能力"]]
