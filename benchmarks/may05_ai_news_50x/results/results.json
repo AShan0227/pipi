@@ -1,0 +1,702 @@
+[
+  {
+    "index": 0,
+    "target_length": 55,
+    "dialogue_mode": "single",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 54.52,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 1,
+    "target_length": 65,
+    "dialogue_mode": "duo",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 64.04,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 2,
+    "target_length": 75,
+    "dialogue_mode": "single",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 73.57,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 3,
+    "target_length": 85,
+    "dialogue_mode": "duo",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 83.09,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 4,
+    "target_length": 90,
+    "dialogue_mode": "single",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 87.88,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 5,
+    "target_length": 55,
+    "dialogue_mode": "duo",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 54.52,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 6,
+    "target_length": 65,
+    "dialogue_mode": "single",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 64.04,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 7,
+    "target_length": 75,
+    "dialogue_mode": "duo",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 73.57,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 8,
+    "target_length": 85,
+    "dialogue_mode": "single",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 83.09,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 9,
+    "target_length": 90,
+    "dialogue_mode": "duo",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 87.88,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 10,
+    "target_length": 55,
+    "dialogue_mode": "single",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 54.52,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 11,
+    "target_length": 65,
+    "dialogue_mode": "duo",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 64.04,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 12,
+    "target_length": 75,
+    "dialogue_mode": "single",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 73.57,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 13,
+    "target_length": 85,
+    "dialogue_mode": "duo",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 83.09,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 14,
+    "target_length": 90,
+    "dialogue_mode": "single",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 87.88,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 15,
+    "target_length": 55,
+    "dialogue_mode": "duo",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 54.52,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 16,
+    "target_length": 65,
+    "dialogue_mode": "single",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 64.04,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 17,
+    "target_length": 75,
+    "dialogue_mode": "duo",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 73.57,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 18,
+    "target_length": 85,
+    "dialogue_mode": "single",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 83.09,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 19,
+    "target_length": 90,
+    "dialogue_mode": "duo",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 87.88,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 20,
+    "target_length": 55,
+    "dialogue_mode": "single",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 54.52,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 21,
+    "target_length": 65,
+    "dialogue_mode": "duo",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 64.04,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 22,
+    "target_length": 75,
+    "dialogue_mode": "single",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 73.57,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 23,
+    "target_length": 85,
+    "dialogue_mode": "duo",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 83.09,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 24,
+    "target_length": 90,
+    "dialogue_mode": "single",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 87.88,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 25,
+    "target_length": 55,
+    "dialogue_mode": "duo",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 54.52,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 26,
+    "target_length": 65,
+    "dialogue_mode": "single",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 64.04,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 27,
+    "target_length": 75,
+    "dialogue_mode": "duo",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 73.57,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 28,
+    "target_length": 85,
+    "dialogue_mode": "single",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 83.09,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 29,
+    "target_length": 90,
+    "dialogue_mode": "duo",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 87.88,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 30,
+    "target_length": 55,
+    "dialogue_mode": "single",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 54.52,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 31,
+    "target_length": 65,
+    "dialogue_mode": "duo",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 64.04,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 32,
+    "target_length": 75,
+    "dialogue_mode": "single",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 73.57,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 33,
+    "target_length": 85,
+    "dialogue_mode": "duo",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 83.09,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 34,
+    "target_length": 90,
+    "dialogue_mode": "single",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 87.88,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 35,
+    "target_length": 55,
+    "dialogue_mode": "duo",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 54.52,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 36,
+    "target_length": 65,
+    "dialogue_mode": "single",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 64.04,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 37,
+    "target_length": 75,
+    "dialogue_mode": "duo",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 73.57,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 38,
+    "target_length": 85,
+    "dialogue_mode": "single",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 83.09,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 39,
+    "target_length": 90,
+    "dialogue_mode": "duo",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 87.88,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 40,
+    "target_length": 55,
+    "dialogue_mode": "single",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 54.52,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 41,
+    "target_length": 65,
+    "dialogue_mode": "duo",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 64.04,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 42,
+    "target_length": 75,
+    "dialogue_mode": "single",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 73.57,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 43,
+    "target_length": 85,
+    "dialogue_mode": "duo",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 83.09,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 44,
+    "target_length": 90,
+    "dialogue_mode": "single",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 87.88,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 45,
+    "target_length": 55,
+    "dialogue_mode": "duo",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 54.52,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 46,
+    "target_length": 65,
+    "dialogue_mode": "single",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 64.04,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 47,
+    "target_length": 75,
+    "dialogue_mode": "duo",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 73.57,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 48,
+    "target_length": 85,
+    "dialogue_mode": "single",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 83.09,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  },
+  {
+    "index": 49,
+    "target_length": 90,
+    "dialogue_mode": "duo",
+    "source_count": 4,
+    "script_segments": 8,
+    "script_duration": 87.88,
+    "storyboard_shots": 8,
+    "storyboard_resolution": [
+      1080,
+      1920
+    ],
+    "findings": []
+  }
+]

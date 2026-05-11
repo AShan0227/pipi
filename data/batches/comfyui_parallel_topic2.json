@@ -1,0 +1,106 @@
+{
+  "created_at": "2026-05-10T15:24:33+0800",
+  "elapsed_seconds": 639.63,
+  "quick": true,
+  "length": 35,
+  "comfyui": {
+    "requested": true,
+    "enabled": false,
+    "reason": "server unavailable: http://127.0.0.1:8188",
+    "base_url": "http://127.0.0.1:8188",
+    "workflow_path": "/Users/sylvan/Documents/Playground/播客/config/comfyui_workflows/empty_image_api.json"
+  },
+  "results": [
+    {
+      "run_id": "run_9fcae1c7d85c",
+      "phase": "publisher",
+      "video_path": "data/runs/run_9fcae1c7d85c/final.mp4",
+      "duration": 34.76,
+      "resolution": [
+        1080,
+        1920
+      ],
+      "errors": [
+        {
+          "agent": "producer",
+          "severity": "warning",
+          "message": "LLM 调用失败，使用确定性 fallback: All LLM routes failed for tier=primary: deepseek: deepseek request failed after 1 attempt(s) (timeout=8.0s): [Errno 8] nodename nor servname provided, or not known; claude_cli: claude CLI 超时 (45s, attempt=1/1); openai: OPENAI_API_KEY/PIPI_OPENAI_API_KEY 未设置; qwen: QWEN_API_KEY/DASHSCOPE_API_KEY/PIPI_QWEN_API_KEY 未设置; kimi: KIMI_API_KEY/MOONSHOT_API_KEY/PIPI_KIMI_API_KEY 未设置; anthropic: ANTHROPIC_API_KEY 未设置"
+        },
+        {
+          "agent": "scout",
+          "severity": "warning",
+          "message": "hackernews: [Errno 8] nodename nor servname provided, or not known"
+        },
+        {
+          "agent": "scout",
+          "severity": "warning",
+          "message": "github_trending: [Errno 8] nodename nor servname provided, or not known"
+        },
+        {
+          "agent": "scout",
+          "severity": "warning",
+          "message": "arxiv: [Errno 8] nodename nor servname provided, or not known"
+        },
+        {
+          "agent": "scout",
+          "severity": "warning",
+          "message": "所有信息源均未返回可用内容，使用 fallback item 继续 pipeline"
+        },
+        {
+          "agent": "trend",
+          "severity": "warning",
+          "message": "LLM 调用失败，使用确定性 fallback: All LLM routes failed for tier=primary: deepseek: deepseek request failed after 1 attempt(s) (timeout=8.0s): [Errno 8] nodename nor servname provided, or not known; claude_cli: claude CLI 超时 (45s, attempt=1/1); openai: OPENAI_API_KEY/PIPI_OPENAI_API_KEY 未设置; qwen: QWEN_API_KEY/DASHSCOPE_API_KEY/PIPI_QWEN_API_KEY 未设置; kimi: KIMI_API_KEY/MOONSHOT_API_KEY/PIPI_KIMI_API_KEY 未设置; anthropic: ANTHROPIC_API_KEY 未设置"
+        },
+        {
+          "agent": "researcher",
+          "severity": "warning",
+          "message": "LLM 调用失败，使用确定性 fallback: All LLM routes failed for tier=primary: deepseek: deepseek request failed after 1 attempt(s) (timeout=8.0s): [Errno 8] nodename nor servname provided, or not known; claude_cli: claude CLI 超时 (45s, attempt=1/1); openai: OPENAI_API_KEY/PIPI_OPENAI_API_KEY 未设置; qwen: QWEN_API_KEY/DASHSCOPE_API_KEY/PIPI_QWEN_API_KEY 未设置; kimi: KIMI_API_KEY/MOONSHOT_API_KEY/PIPI_KIMI_API_KEY 未设置; anthropic: ANTHROPIC_API_KEY 未设置"
+        },
+        {
+          "agent": "visual_treatment",
+          "severity": "warning",
+          "message": "LLM 调用失败，使用确定性 fallback: All LLM routes failed for tier=primary: deepseek: deepseek request failed after 1 attempt(s) (timeout=8.0s): [Errno 8] nodename nor servname provided, or not known; claude_cli: claude CLI 超时 (45s, attempt=1/1); openai: OPENAI_API_KEY/PIPI_OPENAI_API_KEY 未设置; qwen: QWEN_API_KEY/DASHSCOPE_API_KEY/PIPI_QWEN_API_KEY 未设置; kimi: KIMI_API_KEY/MOONSHOT_API_KEY/PIPI_KIMI_API_KEY 未设置; anthropic: ANTHROPIC_API_KEY 未设置"
+        },
+        {
+          "agent": "script_planner",
+          "severity": "warning",
+          "message": "LLM 调用失败，使用确定性 fallback: All LLM routes failed for tier=primary: deepseek: deepseek request failed after 1 attempt(s) (timeout=8.0s): [Errno 8] nodename nor servname provided, or not known; claude_cli: claude CLI 超时 (45s, attempt=1/1); openai: OPENAI_API_KEY/PIPI_OPENAI_API_KEY 未设置; qwen: QWEN_API_KEY/DASHSCOPE_API_KEY/PIPI_QWEN_API_KEY 未设置; kimi: KIMI_API_KEY/MOONSHOT_API_KEY/PIPI_KIMI_API_KEY 未设置; anthropic: ANTHROPIC_API_KEY 未设置"
+        },
+        {
+          "agent": "screenwriter",
+          "severity": "warning",
+          "message": "LLM 调用失败，使用确定性 fallback: All LLM routes failed for tier=primary: deepseek: deepseek request failed after 1 attempt(s) (timeout=8.0s): [Errno 8] nodename nor servname provided, or not known; claude_cli: claude CLI 超时 (45s, attempt=1/1); openai: OPENAI_API_KEY/PIPI_OPENAI_API_KEY 未设置; qwen: QWEN_API_KEY/DASHSCOPE_API_KEY/PIPI_QWEN_API_KEY 未设置; kimi: KIMI_API_KEY/MOONSHOT_API_KEY/PIPI_KIMI_API_KEY 未设置; anthropic: ANTHROPIC_API_KEY 未设置"
+        },
+        {
+          "agent": "script_editor",
+          "severity": "warning",
+          "message": "LLM 调用失败，使用确定性 fallback: All LLM routes failed for tier=primary: deepseek: deepseek request failed after 1 attempt(s) (timeout=8.0s): [Errno 8] nodename nor servname provided, or not known; claude_cli: claude CLI 超时 (45s, attempt=1/1); openai: OPENAI_API_KEY/PIPI_OPENAI_API_KEY 未设置; qwen: QWEN_API_KEY/DASHSCOPE_API_KEY/PIPI_QWEN_API_KEY 未设置; kimi: KIMI_API_KEY/MOONSHOT_API_KEY/PIPI_KIMI_API_KEY 未设置; anthropic: ANTHROPIC_API_KEY 未设置"
+        },
+        {
+          "agent": "audience",
+          "severity": "warning",
+          "message": "评论预测超时 20s，跳过未完成 persona: ['tech_pro', 'gossip_lover', 'practical_pm', 'skeptic', 'meme_maker']"
+        }
+      ],
+      "error_count": 32,
+      "engines": {
+        "image_motion": 1,
+        "screenshot": 3,
+        "clip_search": 2,
+        "html_anim": 3,
+        "animation": 1
+      },
+      "asset_status": {
+        "ready_fallback_image_motion_local": 6,
+        "ready_fallback_code_video": 4
+      },
+      "material_assets": {
+        "video_query": 3
+      },
+      "ready_material_assets": {},
+      "comfyui_decisions": 1,
+      "topic": "AI 模型排行榜和基准测试变化：哪些数字值得讲，哪些榜单可能误导",
+      "comfyui_enabled": false
+    }
+  ]
+}

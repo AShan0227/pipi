@@ -51,3 +51,30 @@ def test_hook_strength_basic():
     )
     r = hook_strength(s)
     assert r["score"] > 0.5
+
+
+def test_hook_strength_penalizes_vague_openers():
+    from quality.hook_frame import hook_strength
+    from core.state import Script, Segment
+
+    vague = Script(
+        topic_id="x",
+        title="t",
+        hook="h",
+        segments=[Segment(order=1, purpose="hook", text="表面看，那天是", estimated_duration=2.0)],
+        outro="o",
+    )
+    specific = Script(
+        topic_id="x",
+        title="t",
+        hook="h",
+        segments=[Segment(order=1, purpose="hook", text="AI排行榜可能要塌了！", intensity=0.9)],
+        outro="o",
+    )
+
+    vague_score = hook_strength(vague)
+    specific_score = hook_strength(specific)
+
+    assert vague_score["score"] < 0.4
+    assert "钩子太空泛" in vague_score["issues"]
+    assert specific_score["score"] > vague_score["score"]

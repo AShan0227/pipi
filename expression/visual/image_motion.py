@@ -1,40 +1,33 @@
-"""Image Motion - 用 AI 生成图 + Ken Burns 动效做"动态画面"
+"""Image Motion - 最后兜底的无文字视觉模板
 
 工作流：
-1. Pollinations.ai 免费生图（无 API key 需求）
-2. ffmpeg zoompan 滤镜做缓推/拉/平移（Ken Burns 效果）
+1. 默认只生成本地无文字模板，不联网生图
+2. 若显式开启 allow_online_generation，才会请求 Pollinations.ai
 3. 输出和其他 visual engine 完全一致的 mp4
 
-这是"无 API key 也能有真画面"的核心兜底。
+真实素材应由 material_scout/director 先调度；这里只负责最后兜底。
 """
 from __future__ import annotations
 
 import hashlib
+import os
 import random
 import subprocess
 from pathlib import Path
 from urllib.parse import quote
 
 import httpx
+from PIL import Image, ImageDraw
 
 from core.state import PipiState, Shot
 
 
-# Ken Burns 6 种运动模式
-KENBURNS_MODES = [
-    # 缩放推进
-    "zoompan=z='min(zoom+0.0015,1.3)':d=1:s={W}x{H}:fps={fps}",
-    # 缩放拉远
-    "zoompan=z='if(eq(on,0),1.3,max(zoom-0.0015,1.0))':d=1:s={W}x{H}:fps={fps}",
-    # 左推
-    "zoompan=z='1.2':x='if(gte(on,1),x-2,(iw-iw/zoom)/2+100)':y='(ih-ih/zoom)/2':d=1:s={W}x{H}:fps={fps}",
-    # 右推
-    "zoompan=z='1.2':x='if(gte(on,1),x+2,(iw-iw/zoom)/2-100)':y='(ih-ih/zoom)/2':d=1:s={W}x{H}:fps={fps}",
-    # 上推
-    "zoompan=z='1.2':y='if(gte(on,1),y-2,(ih-ih/zoom)/2+100)':x='(iw-iw/zoom)/2':d=1:s={W}x{H}:fps={fps}",
-    # 缩放+漂移
-    "zoompan=z='min(zoom+0.001,1.25)':x='(iw-iw/zoom)/2+sin(on/40)*30':y='(ih-ih/zoom)/2+cos(on/40)*20':d=1:s={W}x{H}:fps={fps}",
-]
+def _online_generation_allowed(state: PipiState) -> bool:
+    env = os.getenv("PIPI_ALLOW_ONLINE_IMAGE_GEN")
+    if env is not None:
+        return env.strip().lower() in {"1", "true", "yes", "on"}
+    cfg = ((state.config or {}).get("expression", {}) or {}).get("image_motion", {}) or {}
+    return bool(cfg.get("allow_online_generation", False))
 
 
 def _enrich_prompt_for_image(visual_prompt: str, segment_text: str = "") -> str:
@@ -84,22 +77,21 @@ def _download_image(prompt: str, out_path: Path, *, width: int = 1280, height: i
         return False
 
 
-def _ken_burns(image_path: Path, out_path: Path, *, duration: float, width: int, height: int, fps: int, mode_idx: int = -1) -> bool:
-    """对静态图加 Ken Burns 动画"""
-    if mode_idx < 0:
-        mode_idx = random.randrange(len(KENBURNS_MODES))
-    mode = KENBURNS_MODES[mode_idx].format(W=width, H=height, fps=fps)
+def _static_hold(image_path: Path, out_path: Path, *, duration: float, width: int, height: int, fps: int) -> bool:
+    """Render a still frame with stable scaling/cropping.
 
-    # 计算总帧数
-    total_frames = int(duration * fps)
-    # 替换 d=1 为实际帧数
-    mode = mode.replace("d=1:", f"d={total_frames}:")
-
+    The previous zoompan-based Ken Burns pass looked like camera shake on
+    vertical phone screens because sub-pixel crop positions jump between
+    frames. For now, keep generated stills visually stable and rely on cuts,
+    screenshots, and data animations for rhythm.
+    """
     cmd = [
         "ffmpeg", "-y",
         "-loop", "1", "-framerate", str(fps),
         "-i", str(image_path),
-        "-vf", f"scale={int(width*1.3)}:{int(height*1.3)}:force_original_aspect_ratio=increase,crop={int(width*1.3)}:{int(height*1.3)},{mode}",
+        "-vf",
+        f"scale={width}:{height}:force_original_aspect_ratio=increase,"
+        f"crop={width}:{height},setsar=1,fps={fps}",
         "-c:v", "libx264", "-pix_fmt", "yuv420p",
         "-t", f"{duration:.2f}",
         "-r", str(fps),
@@ -107,6 +99,81 @@ def _ken_burns(image_path: Path, out_path: Path, *, duration: float, width: int,
     ]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
     return proc.returncode == 0
+
+
+def _render_local_no_text_visual(
+    out_path: Path,
+    *,
+    duration: float,
+    width: int,
+    height: int,
+    fps: int,
+    seed_text: str,
+) -> bool:
+    """Create a stable abstract tech visual without rendering narration text."""
+    digest = hashlib.sha1(seed_text.encode("utf-8")).digest()
+    c1 = (12 + digest[0] % 22, 16 + digest[1] % 28, 26 + digest[2] % 34)
+    c2 = (28 + digest[3] % 34, 48 + digest[4] % 58, 64 + digest[5] % 70)
+    accent = (100 + digest[6] % 90, 200 + digest[7] % 45, 178 + digest[8] % 62)
+    img = Image.new("RGB", (width, height), c1)
+    draw = ImageDraw.Draw(img, "RGBA")
+
+    for y in range(height):
+        t = y / max(1, height - 1)
+        line = tuple(int(c1[i] * (1 - t) + c2[i] * t) for i in range(3))
+        draw.line([(0, y), (width, y)], fill=line)
+
+    grid = max(54, width // 13)
+    for x in range(0, width, grid):
+        alpha = 22 + (x // grid + digest[9]) % 18
+        draw.line([(x, 0), (x, height)], fill=(*accent, alpha), width=1)
+    for y in range(0, height, grid):
+        alpha = 18 + (y // grid + digest[10]) % 16
+        draw.line([(0, y), (width, y)], fill=(*accent, alpha), width=1)
+
+    # Make local fallback visibly intentional inside the fixed PIPI frame. It
+    # must stay text-free, but should not look like an empty black card.
+    for idx in range(5):
+        w = int(width * (0.24 + (digest[idx] % 14) / 100))
+        h = int(height * (0.055 + (digest[idx + 1] % 6) / 100))
+        x0 = int(width * (0.08 + (idx % 2) * 0.48 + (digest[idx + 2] % 7) / 100))
+        y0 = int(height * (0.18 + idx * 0.12))
+        x1 = min(width - 48, x0 + w)
+        y1 = min(height - 48, y0 + h)
+        draw.rounded_rectangle(
+            (x0, y0, x1, y1),
+            radius=22,
+            outline=(*accent, 110),
+            fill=(255, 255, 255, 18),
+            width=3,
+        )
+
+    for idx in range(11):
+        y = int(height * (0.16 + idx * 0.065))
+        offset = digest[(idx + 11) % len(digest)] % 140
+        draw.line(
+            [(80 + offset, y), (width - 80, y + 24)],
+            fill=(*accent, 64),
+            width=4,
+        )
+
+    for idx in range(18):
+        x = (digest[idx % len(digest)] * (idx + 7) * 17) % width
+        y = (digest[(idx + 5) % len(digest)] * (idx + 11) * 13) % height
+        r = 12 + digest[(idx + 9) % len(digest)] % 36
+        draw.ellipse((x - r, y - r, x + r, y + r), outline=(*accent, 72), width=2)
+
+    for idx in range(8):
+        x0 = int(width * (0.08 + 0.11 * idx))
+        y0 = int(height * (0.16 + ((digest[idx] % 55) / 100)))
+        x1 = min(width - 40, x0 + 180 + digest[(idx + 3) % len(digest)] % 260)
+        y1 = y0 + 2
+        draw.line([(x0, y0), (x1, y1)], fill=(*accent, 96), width=3)
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    png_path = out_path.with_suffix(".local.png")
+    img.save(png_path)
+    return _static_hold(png_path, out_path, duration=duration, width=width, height=height, fps=fps)
 
 
 def render(shot: Shot, out_path: str, state: PipiState) -> str:
@@ -149,6 +216,20 @@ def render(shot: Shot, out_path: str, state: PipiState) -> str:
     else:
         image_prompt = shot_subject or "abstract AI tech illustration, cinematic"
 
+    if "local no-text template" in image_prompt.lower() or not _online_generation_allowed(state):
+        ok = _render_local_no_text_visual(
+            Path(out_path),
+            duration=duration,
+            width=width,
+            height=height,
+            fps=fps,
+            seed_text=image_prompt,
+        )
+        if ok:
+            shot.asset_status = "ready_fallback_image_motion_local"
+            return out_path
+        raise RuntimeError("image_motion local no-text fallback failed")
+
     # 缓存键基于 (subject, style, seed) - 不同 shot 不同主题 = 不同图
     cache_key = hashlib.md5(f"{image_prompt}|seed={seed}".encode("utf-8")).hexdigest()[:16]
     image_path = cache_dir / f"{cache_key}.jpg"
@@ -159,15 +240,33 @@ def render(shot: Shot, out_path: str, state: PipiState) -> str:
         if not ok:
             ok = _download_image(enriched, image_path, width=1280, height=1280, seed=random.randint(1, 100000))
         if not ok or not image_path.exists():
-            from expression.visual.code_video import render as cv
-            return cv(shot, out_path, state)
+            ok = _render_local_no_text_visual(
+                Path(out_path),
+                duration=duration,
+                width=width,
+                height=height,
+                fps=fps,
+                seed_text=image_prompt,
+            )
+            if ok:
+                shot.asset_status = "ready_fallback_image_motion_local"
+                return out_path
+            raise RuntimeError("image_motion local no-text fallback failed")
 
-    # Ken Burns - 根据 shot.shot_id 的 hash 选不同模式（同场景不同 shot 镜头不同）
-    mode_idx = abs(hash(shot.shot_id)) % len(KENBURNS_MODES)
-    ok = _ken_burns(image_path, Path(out_path), duration=duration,
-                    width=width, height=height, fps=fps, mode_idx=mode_idx)
+    ok = _static_hold(image_path, Path(out_path), duration=duration,
+                      width=width, height=height, fps=fps)
     if not ok:
-        from expression.visual.code_video import render as cv
-        return cv(shot, out_path, state)
+        ok = _render_local_no_text_visual(
+            Path(out_path),
+            duration=duration,
+            width=width,
+            height=height,
+            fps=fps,
+            seed_text=image_prompt,
+        )
+        if ok:
+            shot.asset_status = "ready_fallback_image_motion_local"
+            return out_path
+        raise RuntimeError("image_motion still-frame render failed")
 
     return out_path

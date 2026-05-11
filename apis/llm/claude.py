@@ -110,6 +110,8 @@ class ClaudeClient:
 
         meta = {
             "model": self.model,
+            "provider": "anthropic",
+            "via": "anthropic",
             "input_tokens": in_tokens,
             "output_tokens": out_tokens,
             "cache_read_tokens": cache_read,

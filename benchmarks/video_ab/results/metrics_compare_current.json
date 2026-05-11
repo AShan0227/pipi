@@ -1,0 +1,69 @@
+[
+  {
+    "path": "benchmarks/video_ab/results/pipi/ai_news_20260506.mp4",
+    "exists": true,
+    "size_mb": 4.4,
+    "duration_seconds": 63.77,
+    "resolution": "1080x1920",
+    "video_codec": "h264",
+    "audio_codec": "aac",
+    "has_audio": true,
+    "pipi_scorecard": {
+      "score": 100,
+      "grade": "A",
+      "issues": [],
+      "recommendations": [],
+      "metrics": {
+        "resolution": "1080x1920",
+        "resolution_ok": true,
+        "shot_count": 19,
+        "engine_counts": {
+          "freeze_frame": 1,
+          "screenshot": 4,
+          "code_video": 10,
+          "animation": 3,
+          "reaction": 1
+        },
+        "real_material_ratio": 0.211,
+        "source_backed_ratio": 0.421,
+        "image_motion_ratio": 0.0,
+        "code_video_ratio": 0.526,
+        "visual_spec_ratio": 1.0,
+        "longest_shot_seconds": 6.0,
+        "long_shots_over_6_5": 0,
+        "source_max_seconds": 2.992,
+        "subtitle_max_gap_seconds": 0.08,
+        "error_count": 0,
+        "critic_scores": {
+          "hook_3s": 0.85,
+          "pacing": 0.906,
+          "info_density": 0.9,
+          "fun": 0.65,
+          "opinion": 0.85,
+          "tech_quality": 0.9,
+          "compliance": 1.0
+        }
+      }
+    }
+  },
+  {
+    "path": "benchmarks/video_ab/results/moneyprinterturbo/ai_news_20260506.mp4",
+    "exists": true,
+    "size_mb": 4.27,
+    "duration_seconds": 72.0,
+    "resolution": "1080x1920",
+    "video_codec": "h264",
+    "audio_codec": "aac",
+    "has_audio": true
+  },
+  {
+    "path": "benchmarks/video_ab/results/openmontage/ai_news_20260506.mp4",
+    "exists": true,
+    "size_mb": 3.68,
+    "duration_seconds": 48.04,
+    "resolution": "1920x1080",
+    "video_codec": "h264",
+    "audio_codec": "aac",
+    "has_audio": true
+  }
+]

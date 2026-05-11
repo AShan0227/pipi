@@ -14,13 +14,14 @@ class HackerNewsSource(Source):
 
     def fetch(self, **kwargs) -> list[SourceItem]:
         threshold = self.config.get("score_threshold", 100)
-        limit = kwargs.get("limit", 30)
+        limit = int(kwargs.get("limit") or self.config.get("max_per_day") or 30)
+        scan_limit = int(self.config.get("scan_limit", max(limit * 4, 40)))
 
         with httpx.Client(timeout=30) as client:
             # top stories ids
             ids = client.get(
                 "https://hacker-news.firebaseio.com/v0/topstories.json"
-            ).json()[:200]
+            ).json()[:scan_limit]
             items: list[SourceItem] = []
             for hid in ids:
                 if len(items) >= limit:

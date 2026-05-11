@@ -117,6 +117,8 @@ pipi doctor                           # 环境检查
 # config/studio.yaml
 expression:
   default_mode: single   # 默认单人解说
+  tts:
+    engine: edge         # 默认使用 edge-tts；需要本地 CosyVoice 时再手动切 auto/cosyvoice
 ```
 
 切换：
@@ -129,6 +131,29 @@ pipi run --duo                       # 双人对话（老 P + 小皮）
 - 配音用 edge-tts 两种音色（PersonaPlex 等克隆音色后接入）
 - 字幕用角色色卡（青色/黄色）
 - 节奏更碎，互动张力强
+
+### 本地 CosyVoice 配音
+
+Pipi 已接入 CosyVoice 作为可选本地中文配音路线，适合后续继续测试“新闻感 + 情绪控制”的短视频口播。它以本地 FastAPI 服务形式接入，不需要 API key；当前默认配音先切回 edge-tts，等 CosyVoice 稳定性调好后再打开 `engine: auto` 或 `engine: cosyvoice`。
+
+推荐部署方式：
+
+```bash
+cd /Users/sylvan/Documents/Playground
+git clone https://github.com/FunAudioLLM/CosyVoice.git external/CosyVoice
+cd external/CosyVoice
+# Pipi 当前使用 CosyVoice-300M-Instruct 的 /inference_instruct 接口
+uv venv .venv-cosyvoice --python 3.10
+.venv-cosyvoice/bin/python -m pip install -r requirements.txt --prefer-binary --no-build-isolation
+.venv-cosyvoice/bin/python runtime/python/fastapi/server.py --port 50000 --model_dir pretrained_models/CosyVoice-300M-Instruct
+# 然后回到 Pipi 运行：
+cd /Users/sylvan/Documents/Playground/播客
+python cli.py run --brief "0509 AI 大事"
+```
+
+本机常驻启动建议走 macOS LaunchAgent。当前项目提供了 `scripts/start_cosyvoice_service.sh`，会启动 `~/Library/LaunchAgents/com.pipi.cosyvoice.fastapi.plist` 并等待 `http://127.0.0.1:50000/docs` 就绪。
+
+关键配置在 `config/studio.yaml` 的 `expression.tts.cosyvoice`：可以切 `speaker_by_role`、`instruction_by_purpose`、`mode` 和服务地址。
 
 ## 🔬 评论预测 + 埋点（产品差异点）
 

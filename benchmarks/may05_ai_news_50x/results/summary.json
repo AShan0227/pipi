@@ -1,0 +1,29 @@
+{
+  "runs": 50,
+  "real_video_metrics": {
+    "exists": true,
+    "path": "/Users/sylvan/Documents/Playground/播客/data/runs/run_20260505_pipi_pipeline/final.mp4",
+    "duration_seconds": 71.6,
+    "size_mb": 77.96,
+    "bit_rate": 9133682,
+    "resolution": "1080x1920",
+    "has_audio": true,
+    "audio_codec": "aac",
+    "video_codec": "h264"
+  },
+  "real_state_summary": {
+    "state_exists": true,
+    "trace_exists": true,
+    "render_has_subtitles": true,
+    "trace_predictions": 3,
+    "trace_hook_edits": 1,
+    "trace_errors": 0,
+    "state_errors": 0,
+    "state_decisions": 10
+  },
+  "finding_totals": {
+    "by_severity": {},
+    "by_area": {}
+  },
+  "findings_by_code": []
+}

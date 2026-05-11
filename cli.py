@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import typer
@@ -19,12 +20,40 @@ import uvicorn
 from rich.console import Console
 from rich.table import Table
 
+from core.env import load_env
 from core.studio import Studio
 from telemetry import configure as configure_log
 from telemetry.cost_tracker import summarize_costs
 
+load_env()
+
 app = typer.Typer(help="Pipi - AI 圈最懂八卦的技术宅 (内容工作室)", no_args_is_help=True)
 console = Console()
+
+
+def _configure_run_timeouts(*, quick: bool, llm_timeout: int | None) -> dict[str, str]:
+    """Set sensible LLM timeouts for formal runs vs quick stress tests."""
+    if llm_timeout is not None:
+        timeout = max(3, int(llm_timeout))
+        profile = "custom"
+    elif quick:
+        timeout = int(os.getenv("PIPI_QUICK_LLM_TIMEOUT_SECONDS", "8"))
+        profile = "quick"
+    else:
+        timeout = int(os.getenv("PIPI_FORMAL_LLM_TIMEOUT_SECONDS", "60"))
+        profile = "formal"
+
+    os.environ["PIPI_OPENAI_TIMEOUT_SECONDS"] = str(timeout)
+    os.environ.setdefault("PIPI_OPENAI_MAX_ATTEMPTS", "1")
+    if quick:
+        os.environ["PIPI_AUDIENCE_TIMEOUT_SECONDS"] = os.getenv("PIPI_QUICK_AUDIENCE_TIMEOUT_SECONDS", "20")
+    else:
+        os.environ.setdefault("PIPI_AUDIENCE_TIMEOUT_SECONDS", "45")
+    return {
+        "profile": profile,
+        "llm_timeout": os.environ["PIPI_OPENAI_TIMEOUT_SECONDS"],
+        "audience_timeout": os.environ["PIPI_AUDIENCE_TIMEOUT_SECONDS"],
+    }
 
 
 @app.command(name="run")
@@ -34,13 +63,20 @@ def run_cmd(
     length: int = typer.Option(None, "--length", "-l", help="目标时长 (秒)"),
     duo: bool = typer.Option(False, "--duo", help="双人对话模式"),
     publish: bool = typer.Option(False, "--publish", help="自动发布到平台"),
+    quick: bool = typer.Option(False, "--quick", help="快速压测模式：LLM 短超时，优先跑完整链路"),
+    llm_timeout: int = typer.Option(None, "--llm-timeout", help="覆盖 LLM 超时秒数；正式跑片建议 45-60"),
+    no_fallback_mode: bool = typer.Option(False, "--no-fallback-mode", help="正式排错模式：禁用 LLM/配音/视觉保底兜底"),
 ):
     """跑一次完整 pipeline 出一条视频"""
     configure_log()
+    timeout_profile = _configure_run_timeouts(quick=quick, llm_timeout=llm_timeout)
     studio = Studio()
 
     if publish:
         studio.studio_cfg["publishing"]["auto_publish"] = True
+    if no_fallback_mode:
+        studio.studio_cfg.setdefault("pipeline", {})["no_fallback_mode"] = True
+        studio.studio_cfg.setdefault("material_gate", {})["block_on_fail"] = True
 
     state = studio.make_state(
         user_brief=brief,
@@ -52,6 +88,11 @@ def run_cmd(
     console.print(f"   brief: {state.user_brief or '(自治)'}")
     console.print(f"   format: {state.target_aspect} / {state.target_length_seconds}s")
     console.print(f"   mode: {state.dialogue_mode}")
+    console.print(
+        f"   llm: {timeout_profile['profile']} / "
+        f"timeout={timeout_profile['llm_timeout']}s / "
+        f"audience={timeout_profile['audience_timeout']}s"
+    )
 
     result = studio.run(state)
 
@@ -129,10 +170,26 @@ def show_config(what: str = "brand"):
 
 
 @app.command()
-def doctor():
-    """检查环境"""
+def doctor(
+    deep: bool = typer.Option(True, "--deep/--quick", help="是否真实请求网络、Claude 和 TTS"),
+):
+    """检查环境：网络、LLM、TTS、工具链、关键配置"""
     import shutil
-    import os
+    import socket
+    import subprocess
+    import sys
+    import tempfile
+    import urllib.request
+
+    def ok(text: str) -> str:
+        return f"[green]✓[/] {text}"
+
+    def warn(text: str) -> str:
+        return f"[yellow]⚠[/] {text}"
+
+    def fail(text: str) -> str:
+        return f"[red]✗[/] {text}"
+
     checks = [
         ("Python", shutil.which("python3") or shutil.which("python")),
         ("ffmpeg", shutil.which("ffmpeg")),
@@ -141,25 +198,139 @@ def doctor():
         ("claude (CLI)", shutil.which("claude")),
     ]
     env_keys = [
-        "PIPI_LLM_BACKEND", "ANTHROPIC_API_KEY", "PEXELS_API_KEY",
+        "PIPI_LLM_BACKEND", "PIPI_LLM_PRIORITY", "PIPI_LLM_BACKENDS",
+        "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "PIPI_OPENAI_API_KEY",
+        "OPENAI_BASE_URL", "OPENAI_MODEL", "PIPI_OPENAI_MODEL",
+        "PIPI_FORMAL_LLM_TIMEOUT_SECONDS", "PIPI_QUICK_LLM_TIMEOUT_SECONDS",
+        "PIPI_OPENAI_TIMEOUT_SECONDS", "PIPI_OPENAI_MAX_ATTEMPTS",
+        "DEEPSEEK_API_KEY", "PIPI_DEEPSEEK_API_KEY", "DEEPSEEK_MODEL", "PIPI_DEEPSEEK_MODEL",
+        "QWEN_API_KEY", "DASHSCOPE_API_KEY", "QWEN_MODEL",
+        "KIMI_API_KEY", "MOONSHOT_API_KEY", "KIMI_MODEL",
+        "PEXELS_API_KEY",
         "HAPPYHORSE_API_KEY", "KLING_API_KEY", "REDDIT_CLIENT_ID",
         "PIPI_TITLE_FONT", "PIPI_CAPTION_FONT", "PIPI_WHISPER",
+        "PIPI_CLI_TIMEOUT_SECONDS", "PIPI_CLI_MAX_ATTEMPTS",
+        "PIPI_AUDIENCE_TIMEOUT_SECONDS", "PIPI_QUICK_AUDIENCE_TIMEOUT_SECONDS",
     ]
     table = Table(title="Pipi Doctor")
     table.add_column("Check"); table.add_column("Status")
     for name, val in checks:
-        table.add_row(name, f"[green]✓[/] {val}" if val else "[red]✗ 未找到[/]")
+        table.add_row(name, ok(val) if val else fail("未找到"))
     for k in env_keys:
         v = os.getenv(k)
-        table.add_row(f"env: {k}", f"[green]✓[/] {v[:40]}" if v else "[yellow]未设置[/]")
+        if v and ("KEY" in k or "TOKEN" in k or "SECRET" in k):
+            display = "<set>"
+        else:
+            display = v or ""
+        table.add_row(f"env: {k}", ok(display[:60]) if v else warn("未设置"))
+
+    proxy = os.getenv("HTTPS_PROXY") or os.getenv("HTTP_PROXY") or os.getenv("ALL_PROXY")
+    table.add_row("proxy", ok(proxy) if proxy else warn("未设置，若本机需代理请导出 HTTP_PROXY/HTTPS_PROXY"))
+
+    try:
+        from apis.llm import describe_llm_routes
+        route_text = ", ".join(
+            f"{r['name']}:{'on' if r['configured'] else 'skip'}"
+            for r in describe_llm_routes("fast")
+        )
+        table.add_row("LLM routes", ok(route_text) if route_text else warn("未配置"))
+    except Exception as e:
+        table.add_row("LLM routes", fail(str(e)[:180]))
+
+    if deep:
+        for host in ["news.ycombinator.com", "arxiv.org", "speech.platform.bing.com", "api.anthropic.com"]:
+            try:
+                ip = socket.gethostbyname(host)
+                table.add_row(f"DNS: {host}", ok(ip))
+            except Exception as e:
+                table.add_row(f"DNS: {host}", fail(str(e)))
+        try:
+            with urllib.request.urlopen("https://news.ycombinator.com", timeout=10) as resp:
+                table.add_row("HTTP: Hacker News", ok(f"status={resp.status}"))
+        except Exception as e:
+            table.add_row("HTTP: Hacker News", fail(str(e)))
+
+        claude_bin = shutil.which("claude")
+        if claude_bin:
+            try:
+                proc = subprocess.run(
+                    [claude_bin, "-p", '只输出 JSON：{"ok":true}', "--output-format", "json", "--model", "haiku"],
+                    capture_output=True,
+                    text=True,
+                    timeout=int(os.getenv("PIPI_DOCTOR_CLAUDE_TIMEOUT", "30")),
+                )
+                raw = (proc.stdout or proc.stderr or "").strip()
+                if raw:
+                    try:
+                        payload = json.loads(raw)
+                        if payload.get("is_error"):
+                            status = payload.get("api_error_status")
+                            err = str(payload.get("result", ""))[:160]
+                            label = f"{status}: {err}" if status else err
+                            table.add_row("Claude CLI auth", fail(label))
+                        else:
+                            table.add_row("Claude CLI auth", ok(f"model={payload.get('model', 'ok')}"))
+                    except Exception:
+                        if proc.returncode == 0:
+                            table.add_row("Claude CLI auth", warn(raw[:160]))
+                        else:
+                            table.add_row("Claude CLI auth", fail(f"rc={proc.returncode}: {raw[:160]}"))
+                else:
+                    table.add_row("Claude CLI auth", fail((proc.stderr or "no output")[:160]))
+            except Exception as e:
+                table.add_row("Claude CLI auth", fail(str(e)))
+
+        try:
+            from apis.llm import get_llm
+
+            llm = get_llm("fast")
+            payload, meta = llm.chat_json(
+                '只输出 JSON：{"ok": true}',
+                max_tokens=80,
+                temperature=0.0,
+            )
+            if isinstance(payload, dict):
+                table.add_row(
+                    "LLM router test",
+                    ok(f"route={meta.get('route', meta.get('via'))} model={meta.get('model')}"),
+                )
+            else:
+                table.add_row("LLM router test", warn(f"non-dict response via {meta.get('route')}"))
+        except Exception as e:
+            table.add_row("LLM router test", fail(str(e)[:220]))
+
+        try:
+            tts_out = Path(tempfile.gettempdir()) / "pipi_doctor_edge_tts.mp3"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "edge_tts",
+                    "--voice",
+                    "zh-CN-YunjianNeural",
+                    "--text",
+                    "这是 Pipi 的联网配音测试",
+                    "--write-media",
+                    str(tts_out),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=45,
+            )
+            if proc.returncode == 0 and tts_out.exists() and tts_out.stat().st_size > 5000:
+                table.add_row("Edge TTS", ok(f"{tts_out} ({tts_out.stat().st_size} bytes)"))
+            else:
+                table.add_row("Edge TTS", fail((proc.stderr or proc.stdout or "no media")[:180]))
+        except Exception as e:
+            table.add_row("Edge TTS", fail(str(e)))
 
     # KB stats
     try:
         from kb.store import get_store
         stats = get_store().stats()
-        table.add_row("KB", f"[green]✓[/] items={stats['items']} entities={stats['entities']} narratives={stats['narratives']}")
+        table.add_row("KB", ok(f"items={stats['items']} entities={stats['entities']} narratives={stats['narratives']}"))
     except Exception as e:
-        table.add_row("KB", f"[yellow]未初始化: {e}[/]")
+        table.add_row("KB", warn(f"未初始化: {e}"))
 
     console.print(table)
 

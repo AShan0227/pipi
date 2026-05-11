@@ -6,8 +6,8 @@ cache_dir: ./data/cache
 
 # Agent 模型选择
 llm:
-  primary: claude-opus-4-7        # 决策、编剧、批判
-  fast: claude-haiku-4-5-20251001 # 简单分类/打分
+  primary: gpt-5.5                # 决策、编剧、批判；默认通过 Codex CLI 调用
+  fast: gpt-5.5                   # 简单分类/打分；需要提速时可改成本地/便宜模型
   fallback: deepseek-chat
   thinking_enabled: true
 
@@ -21,16 +21,120 @@ output:
   default_fps: 30
   default_codec: libx264
   default_bitrate: "8M"
+  layout:
+    enabled: true                 # 栏目式 UI：主体视频 + 中部字幕 + 底部大标题
+    preset: frontier
+    main_x: 46
+    main_y: 142
+    main_height: 1060
+    title_height: 430
+    subtitle_y_ratio: 0.693
+    background: "#08090D"
+    accent: "#7FE8D4"
+    title_accent_1: "#6EE7D8"
+    title_accent_2: "#52D85A"
+    dynamic_segment_title: false  # 底部大标题是整条视频总结；不要和字幕混合滚动
+  screenshot:
+    scroll_enabled: true          # 长网页截图在主窗口内慢速滚动，避免缩成一张小死图
+    scroll_threshold: 1.18
+    scroll_start_hold_ratio: 0.18 # 先停住标题区，再开始滚动
+    scroll_end_hold_ratio: 0.16   # 结尾也停一下，避免像机械拉网页
+  montage:
+    enabled: true                 # 混剪润色：真实素材镜头加轻量切点/强调动效，不改变片长
+    apply_to_engines: [broll, clip_search, screenshot, screen_capture]
+    boundary_flash_seconds: 0.16
+    min_duration_seconds: 0.8
+    accent_color: "0x6EE7D8"
+    warm_color: "0xFFD60A"
+  subtitles:
+    word_timestamps: true          # 用 faster-whisper 词级时间戳贴合真实口播停顿
+    whisper_model: tiny            # 本地 CPU 可跑；质量不够再升 small/base
+    whisper_language: zh
+    whisper_device: cpu
+    whisper_compute_type: int8
+    whisper_timeout_seconds: 45
+    max_chars: 12
+    pause_ms: 320
+    min_event_ms: 460
+    inter_segment_gap_seconds: 0.12
 
 # 默认表达模式
 expression:
   default_mode: single            # single | duo | roundtable
-  default_voice: edge_zh_male     # 默认 fallback，本地装好后切 indextts
+  default_voice: edge_zh_male     # 默认使用原 edge-tts 配音；CosyVoice 暂时保留为手动可选
+  tts:
+    engine: edge                  # auto | edge | cosyvoice；当前先用回原 edge-tts
+    fallback_to_edge: true
+    cosyvoice:
+      enabled: false              # CosyVoice 暂停默认使用，避免本地服务音频不稳定影响正式片
+      required: false             # 正式 no_fallback_mode 会自动变成硬失败
+      base_url: http://127.0.0.1:50000
+      mode: instruct              # instruct | sft；当前推荐 CosyVoice-300M-Instruct
+      speaker: 中文男
+      speaker_by_role:
+        narrator: 中文男
+        old_p: 中文男
+        xiao_pi: 中文女
+      sample_rate: 22050
+      timeout_seconds: 180
+      connect_timeout_seconds: 2
+      cooldown_seconds: 60        # 服务不可用后冷却，避免每个 segment 都重复请求
+      instruction_by_purpose:
+        default: 自然、清楚、有短视频新闻感，停顿干净，不要拖腔。
+        hook: 短促、有悬念、第一句话要抓人，语气更有冲击力。
+        evidence: 客观、清晰、稍微克制，重点数字读准。
+        opinion: 笃定、有判断力，像在给出结论。
+        counter: 放慢一点，带一点提醒和反转感。
+        utility: 实用、直接，像在告诉观众下一步该看什么。
+        outro: 收束、坚定，留一点余味。
+  voice_delivery:
+    enabled: true                 # 按段落目的微调 edge-tts 语速/音高，缓解断句生硬
+    high_intensity_rate_delta: 2
+    purpose_profiles:
+      default: {rate_delta_percent: 0, pitch_delta_hz: 0}
+      hook: {rate_delta_percent: 8, pitch_delta_hz: 2}
+      setup: {rate_delta_percent: 2, pitch_delta_hz: 0}
+      evidence: {rate_delta_percent: 0, pitch_delta_hz: 0}
+      opinion: {rate_delta_percent: -2, pitch_delta_hz: -1}
+      counter: {rate_delta_percent: -4, pitch_delta_hz: -2}
+      utility: {rate_delta_percent: 3, pitch_delta_hz: 1}
+      outro: {rate_delta_percent: -2, pitch_delta_hz: 0}
   enable_persona_plex: false      # Phase 2 启用
+  respect_semantic_clip_end: true # 尊重语义检索给出的 start/end，不把 5 秒片段硬拖长
+  local_broll_fit_mode: contain   # 真实素材默认完整可见，禁止为了填满外框裁掉左右内容
+  material_stage_scale: 1.08     # 真实素材在 PIPI 外框内尽量放大，但仍完整可见
+  material_stage_visible_margin: 24
+  source_audio:
+    enabled: true                 # 真实视频有原声时，低音量保留现场感；旁白始终优先
+    policy: duck                  # mute | duck | feature；默认 duck，不抢口播
+    source_db_below_voice: 22
+  image_motion:
+    allow_online_generation: false # 默认不联网 AI 生图；真实素材/本地动画优先
+
+# 可选视觉生成/设计工具。默认关闭，避免抢真实素材主线。
+visual_generation:
+  comfyui:
+    enabled: false                 # 本地 ComfyUI 概念图补充；真实截图/视频仍优先
+    base_url: http://127.0.0.1:8188
+    workflow_path: ""              # 填 ComfyUI 导出的 API workflow JSON
+    strict_source_boundary: true    # 只能渲染显式 comfy_image shot，不能伪装成来源证据
+    use_for_missing_material: false # 打开后仅把少量缺真实素材的评论段转成 comfy_image
+    max_shots_per_video: 1
+    timeout_seconds: 180
+    request_timeout_seconds: 60
+    width: 1024
+    height: 1024
+    negative_prompt: "readable text, watermark, logo, fake screenshot, fake news page"
+  open_design:
+    enabled: false                 # 打开后导出 VisualSpec manifest 给 open-design/HyperFrames
+    repo_path: ./external/open-design
+    export_manifests: true
+    manifests_dir: ./data/open_design_manifests
 
 # Pipeline 行为
 pipeline:
   human_in_loop: false            # 默认自治；交互模式由 CLI 参数开
+  no_fallback_mode: false         # 正式排错时打开：LLM/配音/视觉失败直接暴露，不悄悄保底出片
   checkpoints:                    # 自治模式下也可选择卡点
     - script_draft
     - hook_engineered
@@ -39,11 +143,29 @@ pipeline:
   retry_on_fail: 2
   parallel_videos: 1              # 一次跑几条视频
 
+# 写稿必须受素材约束：事实段先绑定可用素材，再生成字幕/分镜
+writing:
+  material_backed_script: true
+  rewrite_unbacked_segments: true
+  material_max_reuse_per_unit: 2
+  fallback_screenwriter: podcastfy   # LLM 超时时先用 Podcastfy 式资料转口播稿，再退回纯规则稿
+
+# director 前素材硬门槛：video_query 只是查询线索，不算 ready 视频素材
+material_gate:
+  enabled: true
+  min_ready_assets: 2             # ready web_screenshot/open_video/semantic_clip + animation_data
+  min_ready_sources: 1
+  min_ready_videos: 1
+  backfill_on_fail: true          # 不够时 material_backfill 先主动二次补抓
+  block_on_fail: false            # no_fallback_mode 会临时打开，正式测试时直接暴露问题
+
 # 信息源开关
 sources:
   hackernews:
     enabled: true
     score_threshold: 100
+    max_per_day: 6
+    scan_limit: 24
   arxiv:
     enabled: true
     categories: [cs.AI, cs.CL, cs.LG, cs.CV]
@@ -71,14 +193,129 @@ sources:
 # 选题策略
 selection:
   topics_per_run: 3              # 一次输出几个候选选题
+  daily_digest_skip_llm: true     # 用户要“AI大事/汇总”时，确定性多源选题，避免 trend LLM 超时
   min_freshness_hours: 24        # 多新算新
   duplication_window_days: 7     # 多久内不重复
+  date_window_days: 0            # 用户指定日期时，默认只保留当天
+  keep_undated_items: true       # 无发布时间的内容保留但降权
   weights:                       # 各维度评分权重
     novelty: 0.30
     impact: 0.25
     controversy: 0.20
     info_density: 0.15
     fun_potential: 0.10
+
+# 素材侦察：把研究建议升级成可追踪素材包
+material_scout:
+  enabled: true
+  cache:
+    enabled: true
+    open_media_ttl_seconds: 86400
+    video_query_ttl_seconds: 86400
+    wikimedia_min_interval_seconds: 3.0
+    wikimedia_video_candidates_per_query: 4
+    wikimedia_video_search_queries: 3 # 只给前几个高价值 query 查 Commons 视频，降低 429
+    openverse_min_interval_seconds: 1.0
+    yt_dlp_min_interval_seconds: 1.5
+  max_source_urls: 10
+  fetch_articles: true            # 抓网页正文，优先 trafilatura，失败用内置 parser
+  prefetch_screenshots: true      # 预热截图缓存，后续 screenshot 引擎可复用
+  max_prefetch_screenshots: 7
+  source_video_discovery: true    # 从真实来源页 media_urls/HTML 中找 mp4/webm 等直链视频
+  max_source_video_pages: 6
+  max_source_videos: 6
+  download_source_videos: true
+  max_source_video_mb: 80
+  open_media: true                # Wikimedia/Openverse 开放许可素材候选
+  fallback_open_video: true       # 具体实体查不到视频时，用主题语义补一条开放许可视频
+  max_open_media: 16
+  max_open_media_queries: 8       # 避免同一 run 对 Wikimedia/Openverse 连续打太多 query
+  download_open_videos: true      # 开放许可视频下载到本地并用 ffprobe 验证
+  max_open_video_downloads: 6
+  max_open_video_mb: 80
+  stock_video_search: true        # 若 Pexels/Pixabay key 存在，提前搜 B-roll 候选
+  max_stock_videos: 3
+  max_video_queries: 7            # 给 clip_search/yt-dlp 准备公开视频查询
+  precheck_video_queries: true    # 只查候选，不下载
+  video_query_timeout_seconds: 20
+  download_video_query_candidates: true  # 将高相关公开视频候选下载成本地测试素材，发布前需复核授权
+  max_video_query_downloads: 2
+  max_video_query_mb: 120
+  video_query_download_timeout_seconds: 240
+  browser_harness:
+    enabled: true                  # Playwright 失败后用 browser-harness/CDP 再试
+    prefer: false                  # 默认不抢首选；测试时可改 true 强制走 harness
+    cdp_url: http://127.0.0.1:9222
+    headless: true
+    timeout_seconds: 35
+    wait_seconds: 4
+
+# 素材索引：借鉴 SentrySearch，把本地视频切成可检索片段
+material_indexer:
+  enabled: true
+  clip_seconds: 5.0
+  stride_seconds: 4.0
+  max_clips_per_video: 10
+  start_skip_seconds: 2.0
+  extract_frames: true             # 轻量本地抽帧 + 视觉特征，通常每条视频多几秒
+  frame_samples_per_clip: 3         # 每个片段抽多帧，避免单帧黑屏/过渡帧误判
+  clip_embedding_enabled: false     # 装 open_clip_torch 后可打开本地图文语义向量
+  clip_embedding_backend: subprocess # OpenCLIP 放子进程，避免 macOS OpenMP 冲突拖崩主流程
+  clip_embedding_timeout_seconds: 120
+  clip_model_name: ViT-B-32
+  clip_pretrained: laion2b_s34b_b79k
+  clip_device: cpu
+  chroma_enabled: false            # 若本机装 chromadb，可打开本地向量库；默认不拖慢主链路
+  chroma_persist_dir: ./data/material_memory/chroma
+  chroma_collection_name: pipi_material_clips
+
+# 素材策展：按脚本文案为每段挑最匹配的视频片段
+material_curator:
+  enabled: true
+  max_assignments: 18
+  max_per_segment: 2
+  min_score: 0.05
+  max_reuse_per_video: 2
+  max_reuse_per_clip: 1
+  max_reuse_per_visual_signature: 2
+  clip_quality_weight: true
+  clip_embedding_match: true        # 若 video_clip 有 CLIP 向量，排序时加入本地图文相似度
+
+# 导演素材使用：默认相关性优先；需要压测“全部素材都塞进片子”时再改 unrestricted
+director:
+  material_usage:
+    mode: balanced
+    target_video_ratio: 0.5       # 成片里尽量让真实视频占一半左右，截图保留为证据而非主画面
+    min_screenshot_shots: 5       # 仍保留必要来源截图，避免视频素材把证据链挤没
+    max_parent_reuse: 4
+    max_screenshot_reuse_per_url: 2 # 同一网页截图最多进主线两次，避免 YouTube/source card 刷屏
+    max_video_query_shots_without_ready_videos: 8 # 无本地 ready 视频时，多给 clip_search 几次真实公开视频机会
+  transition_bridges:
+    max_per_video: 0              # 暂停空转场卡；真实素材优先，不用三点时间线填画面
+
+# 二次补料：写稿后根据 story_package 的缺口，再定向补抓素材
+material_backfill:
+  enabled: true
+  max_requests: 6
+  max_source_urls_per_request: 2
+  fetch_articles: true
+  prefetch_screenshots: true
+  max_screenshots_per_request: 2
+  open_media: true
+  max_open_queries_per_request: 2
+  max_wikimedia_video_search_queries_per_request: 1
+  open_media_per_query: 3
+  download_open_videos: true
+  max_open_video_downloads: 3
+  max_open_video_mb: 80
+  video_query_search: true
+  max_video_queries_per_request: 2
+  video_query_timeout_seconds: 15
+  video_query_max_results: 3
+  download_video_query_candidates: true
+  max_video_query_downloads: 3
+  max_video_query_mb: 120
+  video_query_download_timeout_seconds: 240
 
 # 视频生成 quota pool
 video_gen_pool:

@@ -1,0 +1,196 @@
+{
+  "created_at": "2026-05-11T01:12:15+0800",
+  "elapsed_seconds": 1384.99,
+  "quick": false,
+  "no_fallback_mode": false,
+  "length": 45,
+  "comfyui": {
+    "requested": false,
+    "enabled": false,
+    "reason": "server unavailable: http://127.0.0.1:8188",
+    "base_url": "http://127.0.0.1:8188",
+    "workflow_path": "/Users/sylvan/Documents/Playground/播客/config/comfyui_workflows/empty_image_api.json"
+  },
+  "results": [
+    {
+      "run_id": "run_bc815477bbaf",
+      "phase": "publisher",
+      "video_path": "data/runs/run_bc815477bbaf/final.mp4",
+      "duration": 42.133333,
+      "resolution": [
+        1080,
+        1920
+      ],
+      "errors": [],
+      "error_count": 0,
+      "engines": {
+        "screenshot": 10,
+        "animation": 3
+      },
+      "asset_status": {
+        "ready_local_screenshot": 10,
+        "ready": 3
+      },
+      "material_assets": {
+        "article": 10,
+        "web_screenshot": 8,
+        "open_video": 4,
+        "open_image": 1,
+        "video_query": 9,
+        "video_clip": 30,
+        "semantic_clip": 6
+      },
+      "ready_material_assets": {
+        "web_screenshot": 6,
+        "open_video": 3,
+        "video_clip": 30,
+        "semantic_clip": 6
+      },
+      "candidate_video_queries": 7,
+      "material_readiness": {
+        "ready_visual_assets": 45,
+        "ready_gate_assets": 50,
+        "ready_videos": 39,
+        "ready_screenshots": 6,
+        "ready_sources": 9,
+        "ready_articles": 7,
+        "animation_data": 5,
+        "candidate_video_queries": 7,
+        "by_ready_visual_kind": {
+          "web_screenshot": 6,
+          "open_video": 3,
+          "video_clip": 30,
+          "semantic_clip": 6
+        },
+        "total_assets": 68
+      },
+      "comfyui_decisions": 1,
+      "topic": "0509 AI 大事：Anthropic 增长、Meta AI 转型、OncoAgent、TerminalBench 和 AI 行业落地争议，做成有观点的短视频",
+      "comfyui_enabled": false
+    },
+    {
+      "run_id": "run_7528d450ef80",
+      "phase": "publisher",
+      "video_path": "data/runs/run_7528d450ef80/final.mp4",
+      "duration": 45.23,
+      "resolution": [
+        1080,
+        1920
+      ],
+      "errors": [
+        {
+          "agent": "screenwriter",
+          "severity": "warning",
+          "message": "LLM 调用失败，使用确定性 fallback: All LLM routes failed for tier=primary: deepseek: deepseek request failed after 1 attempt(s) (timeout=60.0s): The read operation timed out; claude_cli: Claude CLI API error 401: Failed to authenticate. API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"Invalid authentication credentials\"},\"request_id\":\"req_011CauFJLtegsCWV1JmiCd2Y\"}; openai: OPENAI_API_KEY/PIPI_OPENAI_API_KEY 未设置; qwen: QWEN_API_KEY/DASHSCOPE_API_KEY/PIPI_QWEN_API_KEY 未设置; kimi: KIMI_API_KEY/MOONSHOT_API_KEY/PIPI_KIMI_API_KEY 未设置; anthropic: ANTHROPIC_API_KEY 未设置"
+        }
+      ],
+      "error_count": 1,
+      "engines": {
+        "clip_search": 1,
+        "screenshot": 10,
+        "broll": 2
+      },
+      "asset_status": {
+        "ready_clip_search_video": 1,
+        "ready_local_screenshot": 10,
+        "ready_local_video": 2
+      },
+      "material_assets": {
+        "article": 10,
+        "web_screenshot": 7,
+        "open_video": 4,
+        "open_image": 1,
+        "video_query": 9,
+        "video_clip": 30,
+        "semantic_clip": 6
+      },
+      "ready_material_assets": {
+        "web_screenshot": 5,
+        "open_video": 3,
+        "video_clip": 30,
+        "semantic_clip": 6
+      },
+      "candidate_video_queries": 6,
+      "material_readiness": {
+        "ready_visual_assets": 44,
+        "ready_gate_assets": 49,
+        "ready_videos": 39,
+        "ready_screenshots": 5,
+        "ready_sources": 8,
+        "ready_articles": 6,
+        "animation_data": 5,
+        "candidate_video_queries": 6,
+        "by_ready_visual_kind": {
+          "web_screenshot": 5,
+          "open_video": 3,
+          "video_clip": 30,
+          "semantic_clip": 6
+        },
+        "total_assets": 67
+      },
+      "comfyui_decisions": 1,
+      "topic": "0509 AI 大事：同一批资料，重点检查素材字幕对齐、真实素材使用率和导演镜头调度",
+      "comfyui_enabled": false
+    },
+    {
+      "run_id": "run_b299032004f3",
+      "phase": "publisher",
+      "video_path": "data/runs/run_b299032004f3/final.mp4",
+      "duration": 44.624,
+      "resolution": [
+        1080,
+        1920
+      ],
+      "errors": [],
+      "error_count": 0,
+      "engines": {
+        "screenshot": 6,
+        "broll": 3,
+        "animation": 3,
+        "html_anim": 2
+      },
+      "asset_status": {
+        "ready_local_screenshot": 6,
+        "ready_local_video": 3,
+        "ready": 3,
+        "ready_html_anim": 2
+      },
+      "material_assets": {
+        "article": 10,
+        "web_screenshot": 7,
+        "open_video": 4,
+        "open_image": 1,
+        "video_query": 7,
+        "video_clip": 30,
+        "semantic_clip": 6
+      },
+      "ready_material_assets": {
+        "web_screenshot": 5,
+        "open_video": 3,
+        "video_clip": 30,
+        "semantic_clip": 6
+      },
+      "candidate_video_queries": 5,
+      "material_readiness": {
+        "ready_visual_assets": 44,
+        "ready_gate_assets": 49,
+        "ready_videos": 39,
+        "ready_screenshots": 5,
+        "ready_sources": 8,
+        "ready_articles": 9,
+        "animation_data": 5,
+        "candidate_video_queries": 5,
+        "by_ready_visual_kind": {
+          "web_screenshot": 5,
+          "open_video": 3,
+          "video_clip": 30,
+          "semantic_clip": 6
+        },
+        "total_assets": 65
+      },
+      "comfyui_decisions": 1,
+      "topic": "0509 AI 大事：同一主题第三次全链路稳定性测试，检查 fallback、重复素材、空画面和字幕排版",
+      "comfyui_enabled": false
+    }
+  ]
+}

@@ -1,6 +1,8 @@
-"""LLM 路由 - 选 backend (cli=订阅版 / api=API key) + tier (primary/fast/fallback)"""
+"""LLM 路由 - 选 backend 或按优先级自动兜底。"""
 import os
-from typing import Literal, Union
+from typing import Literal
+
+from core.env import load_env
 
 _clients: dict[str, object] = {}
 
@@ -8,13 +10,27 @@ _clients: dict[str, object] = {}
 def get_llm(tier: Literal["primary", "fast", "fallback"] = "primary"):
     """
     返回与 ClaudeClient/ClaudeCLIClient 同接口的对象。
-    PIPI_LLM_BACKEND=cli (默认) → 用本地 claude CLI（你的订阅版）
-    PIPI_LLM_BACKEND=api          → 用 ANTHROPIC_API_KEY
+    推荐：
+      PIPI_LLM_BACKEND=auto
+      PIPI_LLM_PRIORITY=codex_cli,deepseek,openai,qwen,kimi,openai_compatible,claude_cli
+
+    兼容旧配置：
+      PIPI_LLM_BACKEND=codex_cli/cli/api/openai_compatible/deepseek/openai
     """
-    backend = os.getenv("PIPI_LLM_BACKEND", "cli").lower()
+    load_env()
+    backend = os.getenv("PIPI_LLM_BACKEND", "auto").lower()
     cache_key = f"{backend}:{tier}"
     if cache_key in _clients:
         return _clients[cache_key]
+
+    if backend in {
+        "auto", "router", "multi", "anthropic", "api", "claude", "claude_api",
+        "openai", "deepseek", "qwen", "kimi", "ollama", "codex", "codex_cli",
+    } or os.getenv("PIPI_LLM_PRIORITY") or os.getenv("PIPI_LLM_BACKENDS"):
+        from apis.llm.router import RouterLLMClient, build_routes
+        client = RouterLLMClient(tier, build_routes(tier))
+        _clients[cache_key] = client
+        return client
 
     cli_model_map = {
         "primary": os.getenv("PIPI_CLI_MODEL_PRIMARY", "opus"),
@@ -30,8 +46,30 @@ def get_llm(tier: Literal["primary", "fast", "fallback"] = "primary"):
     if backend == "cli":
         from apis.llm.claude_cli import ClaudeCLIClient
         client = ClaudeCLIClient(model=cli_model_map[tier])
-    else:
+    elif backend in {"codex", "codex_cli"}:
+        from apis.llm.codex_cli import CodexCLIClient
+        model = (
+            os.getenv(f"PIPI_CODEX_MODEL_{tier.upper()}")
+            or os.getenv("PIPI_CODEX_MODEL")
+            or "gpt-5.5"
+        )
+        client = CodexCLIClient(model=model)
+    elif backend == "api":
         from apis.llm.claude import ClaudeClient
         client = ClaudeClient(model=api_model_map[tier])
+    elif backend in {"openai", "openai_compatible", "compatible"}:
+        from apis.llm.openai_compatible import OpenAICompatibleClient
+        model = os.getenv(f"PIPI_MODEL_{tier.upper()}") or os.getenv("OPENAI_MODEL") or "deepseek-chat"
+        client = OpenAICompatibleClient(model=model)
+    else:
+        raise RuntimeError(
+            f"Unknown PIPI_LLM_BACKEND={backend}. Use auto, codex_cli, cli, api, openai, deepseek, qwen, kimi, or openai_compatible."
+        )
     _clients[cache_key] = client
     return client
+
+
+def describe_llm_routes(tier: Literal["primary", "fast", "fallback"] = "primary"):
+    load_env()
+    from apis.llm.router import describe_routes
+    return describe_routes(tier)

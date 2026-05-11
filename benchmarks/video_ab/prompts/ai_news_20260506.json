@@ -1,0 +1,146 @@
+{
+  "id": "ai_news_20260506",
+  "date": "2026-05-06",
+  "timezone": "Asia/Shanghai",
+  "coverage_window": "2026-05-05 to 2026-05-06, latest public items visible during the China workday",
+  "title_cn": "今日 AI 大事：模型开始进入真实世界的闸口",
+  "title_en": "Today's AI Signals: Frontier Models Enter the Real-World Gate",
+  "angle_cn": "把过去 24 小时的 AI 大事串成一个判断：行业正在从模型发布会，转向监管测试、垂直场景、教育普及和低延迟产品体验。",
+  "sources": [
+    {
+      "source": "NIST",
+      "category": "frontier_ai_safety",
+      "title": "CAISI signs agreements with Google DeepMind, Microsoft and xAI",
+      "url": "https://www.nist.gov/news-events/news/2026/05/caisi-signs-agreements-regarding-frontier-ai-national-security-testing",
+      "published_at": "2026-05-05",
+      "summary_cn": "美国 CAISI 将对 Google DeepMind、Microsoft、xAI 的前沿模型做发布前评估与安全研究，并称已完成 40 多次相关评估。",
+      "metrics": {
+        "evaluations_completed": "40+"
+      }
+    },
+    {
+      "source": "Anthropic",
+      "category": "enterprise_agents",
+      "title": "Agents for financial services",
+      "url": "https://www.anthropic.com/news/finance-agents",
+      "published_at": "2026-05-05",
+      "summary_cn": "Anthropic 发布 10 个面向金融服务的智能体模板，覆盖 pitchbook、KYC、月结、估值、审计等任务，并强化 Microsoft 365 工作流。",
+      "metrics": {
+        "agent_templates": 10,
+        "finance_benchmark": "64.37%"
+      }
+    },
+    {
+      "source": "Google",
+      "category": "ai_education",
+      "title": "Putting educators at the center of AI learning",
+      "url": "https://blog.google/company-news/inside-google/around-the-globe/google-asia/putting-educators-at-the-center-of-ai-learning/",
+      "published_at": "2026-05-05",
+      "summary_cn": "Google 在亚太扩展 AI Opportunity Fund，新增 1000 万美元，计划为 19 个国家的 470 万学习者和教育者提供 AI 技能。",
+      "metrics": {
+        "new_funding_usd": "10M",
+        "learners_and_educators": "4.7M",
+        "countries": 19
+      }
+    },
+    {
+      "source": "OpenAI",
+      "category": "voice_ai",
+      "title": "How OpenAI delivers low-latency voice AI at scale",
+      "url": "https://openai.com/news/",
+      "published_at": "2026-05-04",
+      "summary_cn": "OpenAI 最新新闻页显示低延迟语音 AI 工程文章，说明语音交互已进入规模化体验优化阶段。",
+      "metrics": {
+        "theme": "low_latency_voice"
+      }
+    }
+  ],
+  "segments_cn": [
+    {
+      "order": 1,
+      "purpose": "hook",
+      "text": "今天 AI 圈最值得看的，不是单个模型又刷了多少分，而是模型开始进入真实世界的闸口。",
+      "overlay": "今日关键词：闸口",
+      "duration": 6.0,
+      "search_terms_en": ["artificial intelligence", "technology city"]
+    },
+    {
+      "order": 2,
+      "purpose": "safety",
+      "text": "第一条，NIST 旗下 CAISI 和 Google DeepMind、微软、xAI 签了新协议。前沿模型发布前，可以先接受国家安全测试。",
+      "overlay": "CAISI × 三大模型公司",
+      "duration": 8.0,
+      "search_terms_en": ["cyber security", "data center"]
+    },
+    {
+      "order": 3,
+      "purpose": "analysis",
+      "text": "这说明一件事：顶级模型不再只是发布会产品，它会被当作关键基础设施来验收。",
+      "overlay": "从发布会，到验收制",
+      "duration": 7.0,
+      "search_terms_en": ["server room", "security operations"]
+    },
+    {
+      "order": 4,
+      "purpose": "enterprise",
+      "text": "第二条，Anthropic 发布十个金融服务智能体，做 pitchbook、KYC、月结、估值和审计。",
+      "overlay": "Claude 进金融后台",
+      "duration": 8.0,
+      "search_terms_en": ["finance", "spreadsheet"]
+    },
+    {
+      "order": 5,
+      "purpose": "punchline",
+      "text": "以前 AI 是帮你写邮件，现在它盯上的，是银行和基金里最耗人的流程。",
+      "overlay": "真正的入口：流程",
+      "duration": 6.0,
+      "search_terms_en": ["office workflow", "financial analyst"]
+    },
+    {
+      "order": 6,
+      "purpose": "education",
+      "text": "第三条，Google 在亚太新增一千万美元 AI 教育基金，目标覆盖十九个国家的四百七十万学习者和教育者。",
+      "overlay": "$10M / 4.7M 人 / 19 国",
+      "duration": 9.0,
+      "search_terms_en": ["students classroom", "ai education"]
+    },
+    {
+      "order": 7,
+      "purpose": "product",
+      "text": "第四条，OpenAI 最新动态继续强调低延迟语音 AI。语音不再只是能不能说，而是要像真人对话一样快。",
+      "overlay": "语音 AI：拼延迟",
+      "duration": 8.0,
+      "search_terms_en": ["voice assistant", "audio waveform"]
+    },
+    {
+      "order": 8,
+      "purpose": "takeaway",
+      "text": "所以今天的判断是：AI 正在从能力炫技，进入准入、场景、普及和体验的硬仗。谁能落到流程里，谁才真正有护城河。",
+      "overlay": "护城河在流程里",
+      "duration": 10.0,
+      "search_terms_en": ["business automation", "future technology"]
+    }
+  ],
+  "short_video_maker_scenes_en": [
+    {
+      "text": "Today's biggest AI signal is not a benchmark. It is frontier models entering real-world gates.",
+      "searchTerms": ["artificial intelligence", "technology city"]
+    },
+    {
+      "text": "CAISI signed new agreements with Google DeepMind, Microsoft, and xAI for pre-deployment national security testing.",
+      "searchTerms": ["cyber security", "data center"]
+    },
+    {
+      "text": "Anthropic launched ten finance agent templates for pitchbooks, KYC, month-end close, valuation, and audit workflows.",
+      "searchTerms": ["finance", "spreadsheet"]
+    },
+    {
+      "text": "Google expanded its Asia-Pacific AI Opportunity Fund with ten million dollars to train millions of learners and educators.",
+      "searchTerms": ["students classroom", "ai education"]
+    },
+    {
+      "text": "The takeaway: AI competition is shifting from demos to regulation, workflows, education, and product experience.",
+      "searchTerms": ["business automation", "future technology"]
+    }
+  ]
+}

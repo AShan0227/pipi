@@ -1,0 +1,97 @@
+{
+  "created_at": "2026-05-10T15:19:01+0800",
+  "elapsed_seconds": 307.18,
+  "quick": true,
+  "length": 35,
+  "comfyui": {
+    "requested": true,
+    "enabled": true,
+    "reason": "available",
+    "base_url": "http://127.0.0.1:8188",
+    "workflow_path": "/Users/sylvan/Documents/Playground/播客/config/comfyui_workflows/empty_image_api.json"
+  },
+  "results": [
+    {
+      "run_id": "run_05ec44cc0493",
+      "phase": "publisher",
+      "video_path": "data/runs/run_05ec44cc0493/final.mp4",
+      "duration": 34.49605442176871,
+      "resolution": [
+        1080,
+        1920
+      ],
+      "errors": [
+        {
+          "agent": "trend",
+          "severity": "warning",
+          "message": "LLM 调用失败，使用确定性 fallback: All LLM routes failed for tier=primary: deepseek: deepseek request failed after 1 attempt(s) (timeout=8.0s): The read operation timed out; claude_cli: Claude CLI API error 401: Failed to authenticate. API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"Invalid authentication credentials\"},\"request_id\":\"req_011CatUbLdWcEhskK7wLB4Er\"}; openai: OPENAI_API_KEY/PIPI_OPENAI_API_KEY 未设置; qwen: QWEN_API_KEY/DASHSCOPE_API_KEY/PIPI_QWEN_API_KEY 未设置; kimi: KIMI_API_KEY/MOONSHOT_API_KEY/PIPI_KIMI_API_KEY 未设置; anthropic: ANTHROPIC_API_KEY 未设置"
+        },
+        {
+          "agent": "researcher",
+          "severity": "warning",
+          "message": "LLM 调用失败，使用确定性 fallback: All LLM routes failed for tier=primary: deepseek: deepseek request failed after 1 attempt(s) (timeout=8.0s): The read operation timed out; claude_cli: Claude CLI API error 401: Failed to authenticate. API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"Invalid authentication credentials\"},\"request_id\":\"req_011CatUcTbjczEJ8GrVvPwWk\"}; openai: OPENAI_API_KEY/PIPI_OPENAI_API_KEY 未设置; qwen: QWEN_API_KEY/DASHSCOPE_API_KEY/PIPI_QWEN_API_KEY 未设置; kimi: KIMI_API_KEY/MOONSHOT_API_KEY/PIPI_KIMI_API_KEY 未设置; anthropic: ANTHROPIC_API_KEY 未设置"
+        },
+        {
+          "agent": "visual_treatment",
+          "severity": "warning",
+          "message": "LLM 调用失败，使用确定性 fallback: All LLM routes failed for tier=primary: deepseek: deepseek request failed after 1 attempt(s) (timeout=8.0s): The read operation timed out; claude_cli: Claude CLI API error 401: Failed to authenticate. API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"Invalid authentication credentials\"},\"request_id\":\"req_011CatUfXBd8NaAJWyPaX4tz\"}; openai: OPENAI_API_KEY/PIPI_OPENAI_API_KEY 未设置; qwen: QWEN_API_KEY/DASHSCOPE_API_KEY/PIPI_QWEN_API_KEY 未设置; kimi: KIMI_API_KEY/MOONSHOT_API_KEY/PIPI_KIMI_API_KEY 未设置; anthropic: ANTHROPIC_API_KEY 未设置"
+        },
+        {
+          "agent": "screenwriter",
+          "severity": "warning",
+          "message": "LLM 调用失败，使用确定性 fallback: All LLM routes failed for tier=primary: deepseek: deepseek request failed after 1 attempt(s) (timeout=8.0s): The read operation timed out; claude_cli: Claude CLI API error 401: Failed to authenticate. API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"Invalid authentication credentials\"},\"request_id\":\"req_011CatUh9tGPV28aBxBYNhrd\"}; openai: OPENAI_API_KEY/PIPI_OPENAI_API_KEY 未设置; qwen: QWEN_API_KEY/DASHSCOPE_API_KEY/PIPI_QWEN_API_KEY 未设置; kimi: KIMI_API_KEY/MOONSHOT_API_KEY/PIPI_KIMI_API_KEY 未设置; anthropic: ANTHROPIC_API_KEY 未设置"
+        },
+        {
+          "agent": "script_editor",
+          "severity": "warning",
+          "message": "LLM 调用失败，使用确定性 fallback: All LLM routes failed for tier=primary: deepseek: deepseek request failed after 1 attempt(s) (timeout=8.0s): The read operation timed out; claude_cli: Claude CLI API error 401: Failed to authenticate. API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"Invalid authentication credentials\"},\"request_id\":\"req_011CatUi9cv9ACi2JFtRjWvp\"}; openai: OPENAI_API_KEY/PIPI_OPENAI_API_KEY 未设置; qwen: QWEN_API_KEY/DASHSCOPE_API_KEY/PIPI_QWEN_API_KEY 未设置; kimi: KIMI_API_KEY/MOONSHOT_API_KEY/PIPI_KIMI_API_KEY 未设置; anthropic: ANTHROPIC_API_KEY 未设置"
+        },
+        {
+          "agent": "hook_engineer",
+          "severity": "warning",
+          "message": "LLM 调用失败，使用确定性 fallback: All LLM routes failed for tier=primary: deepseek: deepseek request failed after 1 attempt(s) (timeout=8.0s): The read operation timed out; claude_cli: Claude CLI API error 401: Failed to authenticate. API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"Invalid authentication credentials\"},\"request_id\":\"req_011CatUjf4kVdcFrmo1ggZbk\"}; openai: OPENAI_API_KEY/PIPI_OPENAI_API_KEY 未设置; qwen: QWEN_API_KEY/DASHSCOPE_API_KEY/PIPI_QWEN_API_KEY 未设置; kimi: KIMI_API_KEY/MOONSHOT_API_KEY/PIPI_KIMI_API_KEY 未设置; anthropic: ANTHROPIC_API_KEY 未设置"
+        },
+        {
+          "agent": "director",
+          "severity": "warning",
+          "message": "LLM 调用失败，使用确定性 fallback: All LLM routes failed for tier=primary: deepseek: deepseek request failed after 1 attempt(s) (timeout=8.0s): The read operation timed out; claude_cli: Claude CLI API error 401: Failed to authenticate. API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"Invalid authentication credentials\"},\"request_id\":\"req_011CatUmc3yytFb9pdoxJfYh\"}; openai: OPENAI_API_KEY/PIPI_OPENAI_API_KEY 未设置; qwen: QWEN_API_KEY/DASHSCOPE_API_KEY/PIPI_QWEN_API_KEY 未设置; kimi: KIMI_API_KEY/MOONSHOT_API_KEY/PIPI_KIMI_API_KEY 未设置; anthropic: ANTHROPIC_API_KEY 未设置"
+        }
+      ],
+      "error_count": 7,
+      "engines": {
+        "screenshot": 3,
+        "broll": 4,
+        "animation": 1,
+        "comfy_image": 1,
+        "html_anim": 1
+      },
+      "asset_status": {
+        "ready": 2,
+        "ready_local_video": 3,
+        "ready_local_screenshot": 1,
+        "ready_fallback_image_motion_local": 2,
+        "ready_fallback_code_video": 1,
+        "ready_html_anim": 1
+      },
+      "material_assets": {
+        "article": 1,
+        "web_screenshot": 1,
+        "open_image": 1,
+        "open_video": 2,
+        "video_query": 3,
+        "video_clip": 3,
+        "semantic_clip": 2
+      },
+      "ready_material_assets": {
+        "article": 1,
+        "web_screenshot": 1,
+        "open_video": 1,
+        "video_clip": 3,
+        "semantic_clip": 2
+      },
+      "comfyui_decisions": 4,
+      "topic": "AI 视频生成与多模态创作工具：真实产品进展、素材和创作流程变化",
+      "comfyui_enabled": true
+    }
+  ]
+}

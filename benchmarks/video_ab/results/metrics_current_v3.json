@@ -1,0 +1,52 @@
+[
+  {
+    "path": "benchmarks/video_ab/results/pipi/ai_news_20260506.mp4",
+    "exists": true,
+    "size_mb": 5.44,
+    "duration_seconds": 63.73,
+    "resolution": "1080x1920",
+    "video_codec": "h264",
+    "audio_codec": "aac",
+    "has_audio": true,
+    "pipi_scorecard": {
+      "score": 94,
+      "grade": "A",
+      "issues": [
+        "来源截图最长停留 4.4s"
+      ],
+      "recommendations": [
+        "来源卡控制在 2.4-3.0 秒，后面接观点卡或数据动画。"
+      ],
+      "metrics": {
+        "resolution": "1080x1920",
+        "resolution_ok": true,
+        "shot_count": 15,
+        "engine_counts": {
+          "freeze_frame": 1,
+          "screenshot": 5,
+          "animation": 5,
+          "code_video": 3,
+          "reaction": 1
+        },
+        "real_material_ratio": 0.333,
+        "image_motion_ratio": 0.0,
+        "code_video_ratio": 0.2,
+        "visual_spec_ratio": 1.0,
+        "longest_shot_seconds": 6.0,
+        "long_shots_over_6_5": 0,
+        "source_max_seconds": 4.4,
+        "subtitle_max_gap_seconds": 0.08,
+        "error_count": 0,
+        "critic_scores": {
+          "hook_3s": 0.85,
+          "pacing": 0.514,
+          "info_density": 0.6,
+          "fun": 0.65,
+          "opinion": 0.85,
+          "tech_quality": 0.9,
+          "compliance": 1.0
+        }
+      }
+    }
+  }
+]

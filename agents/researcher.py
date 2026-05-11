@@ -5,10 +5,60 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from agents._helpers import call_llm_json, load_prompt, render_brand_block
+from core.quality_guards import ensure_research_visual_assets
 from core.state import PipiState, ResearchPack
 from kb.search import KBSearch
+
+
+def _as_list(value: Any) -> list:
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return value
+    return [value]
+
+
+def _item_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, dict):
+        for key in ("text", "summary", "content", "view", "claim", "title", "purpose"):
+            text = value.get(key)
+            if text:
+                return str(text).strip()
+        return "；".join(str(v).strip() for v in value.values() if v)
+    return str(value).strip()
+
+
+def _string_items(value: Any) -> list[str]:
+    return [text for item in _as_list(value) if (text := _item_text(item))]
+
+
+def _dict_items(value: Any, default_key: str = "text") -> list[dict]:
+    out: list[dict] = []
+    for item in _as_list(value):
+        if isinstance(item, dict):
+            out.append(item)
+        else:
+            text = _item_text(item)
+            if text:
+                out.append({default_key: text})
+    return out
+
+
+def _target_items(value: Any) -> list[dict]:
+    out: list[dict] = []
+    for item in _as_list(value):
+        if isinstance(item, dict):
+            out.append(item)
+            continue
+        text = _item_text(item)
+        if text:
+            out.append({"url": text, "purpose": "模型建议素材"})
+    return out
 
 
 def run(state: PipiState) -> PipiState:
@@ -88,17 +138,18 @@ def run(state: PipiState) -> PipiState:
 
     pack = ResearchPack(
         topic_id=topic.topic_id,
-        facts=pack_data.get("facts", []),
-        quotes=pack_data.get("quotes", []),
-        numbers=pack_data.get("numbers", []),
-        backstory=pack_data.get("backstory", ""),
-        related_drama=pack_data.get("related_drama", []),
-        counter_views=pack_data.get("counter_views", []),
-        screenshots=pack_data.get("screenshots_needed", []),
-        screenshot_targets=pack_data.get("screenshot_targets", []),
-        clip_search_queries=pack_data.get("clip_search_queries", []),
-        animation_data=pack_data.get("animation_data", []),
+        facts=_dict_items(pack_data.get("facts", [])),
+        quotes=_dict_items(pack_data.get("quotes", [])),
+        numbers=_dict_items(pack_data.get("numbers", []), default_key="label"),
+        backstory=_item_text(pack_data.get("backstory", "")),
+        related_drama=_dict_items(pack_data.get("related_drama", [])),
+        counter_views=_string_items(pack_data.get("counter_views", [])),
+        screenshots=_string_items(pack_data.get("screenshots_needed", [])),
+        screenshot_targets=_target_items(pack_data.get("screenshot_targets", [])),
+        clip_search_queries=_target_items(pack_data.get("clip_search_queries", [])),
+        animation_data=_dict_items(pack_data.get("animation_data", []), default_key="title"),
     )
+    pack = ensure_research_visual_assets(pack, topic)
     state.research_pack = pack
 
     state.add_decision(
@@ -107,6 +158,8 @@ def run(state: PipiState) -> PipiState:
         chosen={
             "facts_count": len(pack.facts),
             "drama_count": len(pack.related_drama),
+            "screenshot_targets": len(pack.screenshot_targets),
+            "animation_data": len(pack.animation_data),
             "kb_used": bool(kb_block),
             "video_suggestions": pack_data.get("video_clip_suggestions", []),
         },

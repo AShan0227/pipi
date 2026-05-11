@@ -1,0 +1,57 @@
+[
+  {
+    "path": "data/runs/run_2eb1069b90ce/final.mp4",
+    "exists": true,
+    "size_mb": 13.11,
+    "duration_seconds": 44.77,
+    "resolution": "1080x1920",
+    "video_codec": "h264",
+    "audio_codec": "aac",
+    "has_audio": true,
+    "pipi_scorecard": {
+      "score": 97,
+      "grade": "A",
+      "issues": [
+        "1 个镜头超过 6.5s"
+      ],
+      "recommendations": [],
+      "metrics": {
+        "resolution": "1080x1920",
+        "resolution_ok": true,
+        "shot_count": 11,
+        "engine_counts": {
+          "screenshot": 5,
+          "clip_search": 4,
+          "animation": 1,
+          "html_anim": 1
+        },
+        "real_material_ratio": 0.818,
+        "source_backed_ratio": 0.818,
+        "image_motion_ratio": 0.0,
+        "code_video_ratio": 0.0,
+        "visual_spec_ratio": 0.0,
+        "visual_component_counts": {},
+        "longest_shot_seconds": 7.77,
+        "long_shots_over_6_5": 1,
+        "source_max_seconds": 3.1,
+        "broll_parent_count": 0,
+        "broll_unique_parent_count": 0,
+        "repeated_video_parent_count": 0,
+        "max_video_parent_reuse": 0,
+        "subtitle_max_gap_seconds": 0.74,
+        "error_count": 0,
+        "critic_scores": {}
+      }
+    }
+  },
+  {
+    "path": "benchmarks/video_ab/results/moneyprinterturbo/ai_news_20260509_light.mp4",
+    "exists": true,
+    "size_mb": 2.58,
+    "duration_seconds": 44.0,
+    "resolution": "1080x1920",
+    "video_codec": "h264",
+    "audio_codec": "aac",
+    "has_audio": true
+  }
+]

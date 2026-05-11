@@ -18,6 +18,7 @@ dependencies = [
     "feedparser>=6.0",
     "praw>=7.7",
     "python-dotenv>=1.0",
+    "trafilatura>=1.12",
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
     "sse-starlette>=2.1",
@@ -32,6 +33,9 @@ dependencies = [
     "edge-tts>=6.1",
     "numpy>=1.26",
     "imageio-ffmpeg>=0.5",
+    "matplotlib>=3.9",
+    "playwright>=1.48",
+    "faster-whisper>=1.0",
 ]
 
 [project.optional-dependencies]
@@ -41,11 +45,13 @@ clip = [
     "chromadb>=0.5",
 ]
 whisper = [
-    "faster-whisper>=1.0",
     "whisperx>=3.1",
 ]
 voice = [
     "indextts",
+]
+cosyvoice-client = [
+    "httpx>=0.27",
 ]
 agents = [
     "crewai>=0.70",
@@ -58,7 +64,7 @@ dev = [
 ]
 
 [project.scripts]
-pipi = "pipi.cli:app"
+pipi = "cli:app"
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -66,7 +72,10 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["agents*", "core*", "sources*", "apis*", "expression*", "rendering*", "audio*", "style*", "quality*", "publishing*", "feedback*", "telemetry*", "evals*", "ui*", "prompts*"]
+include = ["agents*", "core*", "sources*", "apis*", "expression*", "rendering*", "audio*", "style*", "quality*", "publishing*", "feedback*", "telemetry*", "evals*", "ui*", "kb*"]
+
+[tool.setuptools]
+py-modules = ["cli"]
 
 [tool.ruff]
 line-length = 100
@@ -75,3 +84,6 @@ target-version = "py311"
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "RUF"]
 ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

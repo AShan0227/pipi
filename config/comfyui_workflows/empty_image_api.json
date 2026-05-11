@@ -1,0 +1,21 @@
+{
+  "1": {
+    "class_type": "EmptyImage",
+    "inputs": {
+      "width": "{{WIDTH}}",
+      "height": "{{HEIGHT}}",
+      "batch_size": 1,
+      "color": 592555
+    }
+  },
+  "2": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "1",
+        0
+      ],
+      "filename_prefix": "pipi_comfy_smoke_{{CACHE_BUST}}"
+    }
+  }
+}

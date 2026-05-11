@@ -1,0 +1,24 @@
+{
+  "total": 55,
+  "ok": 55,
+  "failed": 0,
+  "score_min": 100,
+  "score_avg": 100.0,
+  "score_max": 100,
+  "engine_totals": {
+    "freeze_frame": 55,
+    "screenshot": 220,
+    "code_video": 550,
+    "animation": 165,
+    "reaction": 55
+  },
+  "component_totals": {
+    "source_card": 220,
+    "quote_card": 110,
+    "compare_card": 55,
+    "takeaway_card": 165
+  },
+  "issue_totals": {},
+  "failed_run_ids": [],
+  "updated_at": "2026-05-07T17:54:10"
+}

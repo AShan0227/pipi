@@ -1,0 +1,42 @@
+[
+  {
+    "path": "/Users/sylvan/Documents/Playground/播客/benchmarks/video_ab/results/moneyprinterturbo/ai_news_20260506.mp4",
+    "exists": true,
+    "size_mb": 4.27,
+    "duration_seconds": 72.0,
+    "resolution": "1080x1920",
+    "video_codec": "h264",
+    "audio_codec": "aac",
+    "has_audio": true
+  },
+  {
+    "path": "/Users/sylvan/Documents/Playground/播客/benchmarks/video_ab/results/openmontage/ai_news_20260506.mp4",
+    "exists": true,
+    "size_mb": 3.68,
+    "duration_seconds": 48.04,
+    "resolution": "1920x1080",
+    "video_codec": "h264",
+    "audio_codec": "aac",
+    "has_audio": true
+  },
+  {
+    "path": "/Users/sylvan/Documents/Playground/播客/benchmarks/video_ab/results/pipi/ai_news_20260506.mp4",
+    "exists": true,
+    "size_mb": 4.92,
+    "duration_seconds": 63.73,
+    "resolution": "1080x1920",
+    "video_codec": "h264",
+    "audio_codec": "aac",
+    "has_audio": true
+  },
+  {
+    "path": "/Users/sylvan/Documents/Playground/播客/benchmarks/video_ab/results/pipi/ai_news_20260506_legacy_codevideo720.mp4",
+    "exists": true,
+    "size_mb": 2.61,
+    "duration_seconds": 68.43,
+    "resolution": "720x1280",
+    "video_codec": "h264",
+    "audio_codec": "aac",
+    "has_audio": true
+  }
+]

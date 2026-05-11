@@ -1,0 +1,73 @@
+{
+  "created_at": "2026-05-11T01:20:38+0800",
+  "elapsed_seconds": 461.9,
+  "quick": false,
+  "no_fallback_mode": false,
+  "length": 45,
+  "comfyui": {
+    "requested": false,
+    "enabled": false,
+    "reason": "server unavailable: http://127.0.0.1:8188",
+    "base_url": "http://127.0.0.1:8188",
+    "workflow_path": "/Users/sylvan/Documents/Playground/播客/config/comfyui_workflows/empty_image_api.json"
+  },
+  "results": [
+    {
+      "run_id": "run_d83ab94890ce",
+      "phase": "publisher",
+      "video_path": "data/runs/run_d83ab94890ce/final.mp4",
+      "duration": 43.828,
+      "resolution": [
+        1080,
+        1920
+      ],
+      "errors": [],
+      "error_count": 0,
+      "engines": {
+        "clip_search": 1,
+        "screenshot": 7,
+        "animation": 1,
+        "html_anim": 1
+      },
+      "asset_status": {
+        "ready_clip_search_video": 1,
+        "ready_local_screenshot": 7,
+        "ready": 1,
+        "ready_html_anim": 1
+      },
+      "material_assets": {
+        "article": 10,
+        "web_screenshot": 9,
+        "open_video": 4,
+        "open_image": 1,
+        "video_query": 13,
+        "video_clip": 30
+      },
+      "ready_material_assets": {
+        "web_screenshot": 7,
+        "open_video": 3,
+        "video_clip": 30
+      },
+      "candidate_video_queries": 10,
+      "material_readiness": {
+        "ready_visual_assets": 40,
+        "ready_gate_assets": 45,
+        "ready_videos": 33,
+        "ready_screenshots": 7,
+        "ready_sources": 10,
+        "ready_articles": 8,
+        "animation_data": 5,
+        "candidate_video_queries": 10,
+        "by_ready_visual_kind": {
+          "web_screenshot": 7,
+          "open_video": 3,
+          "video_clip": 30
+        },
+        "total_assets": 67
+      },
+      "comfyui_decisions": 1,
+      "topic": "0509 AI 大事：Anthropic 增长、Meta AI 转型、OncoAgent、TerminalBench 和 AI 行业落地争议，修复后完整链路验证，重点检查素材语义匹配和字幕画面对齐",
+      "comfyui_enabled": false
+    }
+  ]
+}

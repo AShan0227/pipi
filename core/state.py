@@ -101,6 +101,32 @@ class ResearchPack(BaseModel):
     animation_data: list[dict] = Field(default_factory=list)       # [{chart, data, unit, ...}]
 
 
+# ============== 素材包 ==============
+
+class MaterialAsset(BaseModel):
+    """素材侦察产出 - 已验证或可追踪的文章/截图/开放素材/视频查询"""
+    asset_id: str = Field(default_factory=lambda: new_id("mat_"))
+    kind: str                                      # article/web_screenshot/open_image/video_query...
+    provider: str = ""                             # source/crawl4ai/trafilatura/wikimedia/openverse/yt-dlp...
+    source_url: str = ""
+    title: str = ""
+    description: str = ""
+    purpose: str = ""
+    local_path: str | None = None
+    status: Literal["ready", "candidate", "failed", "skipped"] = "candidate"
+    license: str | None = None
+    attribution: str | None = None
+    mime_type: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class MaterialPack(BaseModel):
+    """给后续分镜和视觉模块使用的统一素材包"""
+    topic_id: str
+    assets: list[MaterialAsset] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+
+
 # ============== 脚本 / 分镜 ==============
 
 class Speaker(str, Enum):
@@ -120,7 +146,7 @@ class Segment(BaseModel):
     # 视觉风格
     visual_style: str = "image_motion"   # 自由字符串，shot 阶段会做 fallback
     # 允许的核心 7 类:
-    # code_video / ai_gen / broll / clip_search / screen_capture / reaction
+    # code_video / ai_gen / comfy_image / broll / clip_search / screen_capture / reaction
     # / freeze_frame / image_motion (新增 - AI 生图 + Ken Burns)
     # 任何未知值会在 visual engine 层 fallback 到 image_motion
     visual_hint: str = ""                        # 给视觉模块的描述
@@ -182,7 +208,7 @@ class Shot(BaseModel):
     segment_id: str                              # 属于哪个 segment
     order: int
     duration: float
-    visual_engine: str                           # code_video/ai_gen/broll/clip_search...
+    visual_engine: str                           # code_video/ai_gen/comfy_image/broll/clip_search...
     visual_prompt: str = ""                      # 给生成器的描述
     asset_path: str | None = None                # 渲染后的素材路径
     asset_status: str = "pending"
@@ -305,13 +331,19 @@ class PipiState(BaseModel):
     target_aspect: Literal["portrait", "landscape"] = "portrait"
     target_length_seconds: int = 180
     dialogue_mode: Literal["single", "duo", "roundtable"] = "single"
+    dialogue_mode_locked: bool = False            # 用户显式指定时，总编/改稿不能洗回 single
 
     # 各阶段产物
     raw_items: list[SourceItem] = Field(default_factory=list)
     candidate_topics: list[Topic] = Field(default_factory=list)
     selected_topic: Topic | None = None
     research_pack: ResearchPack | None = None
+    material_pack: MaterialPack | None = None
+    script_plan: dict[str, Any] | None = None
+    story_package: dict[str, Any] | None = None
+    script_candidates: list[dict[str, Any]] = Field(default_factory=list)
     draft_script: Script | None = None
+    script_editor_report: dict[str, Any] = Field(default_factory=dict)
     audience_predictions: list[CommentPrediction] = Field(default_factory=list)
     hook_edits: list[HookEdit] = Field(default_factory=list)
     final_script: Script | None = None

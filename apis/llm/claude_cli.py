@@ -14,8 +14,6 @@ import subprocess
 import time
 from typing import Any
 
-from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
-
 
 class ClaudeCLIError(RuntimeError):
     pass
@@ -28,20 +26,15 @@ class ClaudeCLIClient:
         self,
         model: str = "opus",
         bin_path: str | None = None,
-        timeout: int = 300,
+        timeout: int | None = None,
     ):
         self.model = model
         self.bin = bin_path or os.getenv("CLAUDE_CLI_PATH") or shutil.which("claude") or "/Users/sylvan/.local/bin/claude"
-        self.timeout = timeout
+        self.timeout = timeout or int(os.getenv("PIPI_CLI_TIMEOUT_SECONDS", "45"))
+        self.max_attempts = max(1, int(os.getenv("PIPI_CLI_MAX_ATTEMPTS", "1")))
         if not os.path.exists(self.bin):
             raise ClaudeCLIError(f"claude CLI 未找到: {self.bin}")
 
-    @retry(
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=2, max=10),
-        retry=retry_if_exception_type(ClaudeCLIError),
-        reraise=True,
-    )
     def chat(
         self,
         messages: list[dict] | str,
@@ -89,31 +82,48 @@ class ClaudeCLIClient:
             cmd.extend(["--json-schema", json.dumps(json_schema)])
 
         t0 = time.time()
-        try:
-            proc = subprocess.run(
-                cmd, input=user_text, capture_output=True, text=True,
-                timeout=self.timeout,
-            )
-        except subprocess.TimeoutExpired:
-            raise ClaudeCLIError(f"claude CLI 超时 ({self.timeout}s)")
+        last_error: ClaudeCLIError | None = None
+        proc = None
+        for attempt in range(1, self.max_attempts + 1):
+            try:
+                proc = subprocess.run(
+                    cmd, input=user_text, capture_output=True, text=True,
+                    timeout=self.timeout,
+                )
+                last_error = None
+                break
+            except subprocess.TimeoutExpired:
+                last_error = ClaudeCLIError(
+                    f"claude CLI 超时 ({self.timeout}s, attempt={attempt}/{self.max_attempts})"
+                )
+        if last_error is not None:
+            raise last_error
+        if proc is None:
+            raise ClaudeCLIError("claude CLI 未返回结果")
 
         latency = time.time() - t0
-        if proc.returncode != 0:
-            raise ClaudeCLIError(f"claude CLI 失败 (rc={proc.returncode}): {proc.stderr[:300]}")
-
+        raw = (proc.stdout or proc.stderr or "").strip()
         try:
-            payload = json.loads(proc.stdout)
+            payload = json.loads(raw)
         except json.JSONDecodeError as e:
-            raise ClaudeCLIError(f"CLI JSON 解析失败: {e}; raw[:300]={proc.stdout[:300]}")
+            if proc.returncode != 0:
+                raise ClaudeCLIError(f"claude CLI 失败 (rc={proc.returncode}): {raw[:300]}")
+            raise ClaudeCLIError(f"CLI JSON 解析失败: {e}; raw[:300]={raw[:300]}")
 
         if payload.get("is_error", False):
             err = payload.get("result") or payload.get("error", "unknown")
-            raise ClaudeCLIError(f"CLI returned error: {err[:300]}")
+            status = payload.get("api_error_status")
+            prefix = f"Claude CLI API error {status}" if status else "CLI returned error"
+            raise ClaudeCLIError(f"{prefix}: {err[:300]}")
+
+        if proc.returncode != 0:
+            raise ClaudeCLIError(f"claude CLI 失败 (rc={proc.returncode}): {raw[:300]}")
 
         text = payload.get("result", "")
         usage = payload.get("usage", {})
         meta = {
             "model": self.model,
+            "provider": "claude_cli",
             "input_tokens": usage.get("input_tokens", 0),
             "output_tokens": usage.get("output_tokens", 0),
             "cache_read_tokens": usage.get("cache_read_input_tokens", 0),

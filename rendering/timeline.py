@@ -12,13 +12,16 @@
 from __future__ import annotations
 
 import os
+import json
 import subprocess
 import wave
 from pathlib import Path
 
 from core.state import PipiState, RenderOutput
-from rendering.subtitle import build_ass_from_state
-from audio.mixer import mix_voice_and_bgm
+from rendering.layout import apply_editorial_layout
+from rendering.montage import montage_video_filter
+from rendering.subtitle import build_ass_from_state, inter_segment_gap_seconds
+from audio.mixer import mix_voice_bgm_and_source, mix_voice_and_bgm
 from audio.bgm.library import pick_bgm
 
 
@@ -42,16 +45,56 @@ def _wav_duration(path: str) -> float:
         return 0.0
 
 
-def _adjust_clip(in_path: str, target_duration: float, out_path: str, *, fps: int = 30) -> str:
+def _media_duration(path: Path) -> float:
+    proc = subprocess.run(
+        [
+            "ffprobe", "-v", "error",
+            "-show_entries", "format=duration",
+            "-of", "default=nw=1:nk=1",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    if proc.returncode != 0:
+        return 0.0
+    try:
+        return max(0.0, float(proc.stdout.strip()))
+    except Exception:
+        return 0.0
+
+
+def _adjust_clip(
+    in_path: str,
+    target_duration: float,
+    out_path: str,
+    *,
+    fps: int = 30,
+    width: int | None = None,
+    height: int | None = None,
+    shot=None,
+    state: PipiState | None = None,
+) -> str:
     """把视频时长调整到 target_duration（loop 或截断），强制统一 fps + sar
     统一参数对后续 concat 至关重要，否则会卡顿。
     """
+    if width and height:
+        vf = (
+            f"fps={fps},"
+            f"scale={width}:{height}:force_original_aspect_ratio=increase,"
+            f"crop={width}:{height},setsar=1"
+        )
+    else:
+        vf = f"fps={fps},setsar=1"
+    vf = montage_video_filter(vf, shot=shot, state=state, duration=target_duration)
+
     cmd = [
         "ffmpeg", "-y",
         "-stream_loop", "-1",
         "-i", in_path,
         "-t", f"{target_duration:.3f}",
-        "-vf", f"fps={fps},setsar=1",
+        "-vf", vf,
         "-c:v", "libx264",
         "-preset", "fast",
         "-pix_fmt", "yuv420p",
@@ -148,30 +191,97 @@ def _silence(duration: float, out_path: str) -> str:
     return out_path
 
 
+def _source_audio_from_shot(shot) -> tuple[str | None, float | None]:
+    for item in getattr(shot, "sfx_overlay", []) or []:
+        if not isinstance(item, str):
+            continue
+        try:
+            payload = json.loads(item)
+        except Exception:
+            continue
+        if not isinstance(payload, dict) or payload.get("kind") != "source_audio":
+            continue
+        path = str(payload.get("path") or "")
+        if not path or not Path(path).exists():
+            continue
+        try:
+            db_below = float(payload.get("db_below_voice"))
+        except Exception:
+            db_below = None
+        return path, db_below
+    return None, None
+
+
+def _adjust_audio_clip(in_path: str, target_duration: float, out_path: str) -> str:
+    """Trim or pad a source-audio stem to the final shot duration."""
+    cmd = [
+        "ffmpeg", "-y",
+        "-i", in_path,
+        "-t", f"{target_duration:.3f}",
+        "-af",
+        (
+            "apad,"
+            f"atrim=duration={target_duration:.3f},"
+            "asetpts=PTS-STARTPTS"
+        ),
+        "-c:a", "aac",
+        "-b:a", "128k",
+        out_path,
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+    if proc.returncode != 0:
+        raise RuntimeError(f"adjust_audio_clip failed: {proc.stderr[:500]}")
+    return out_path
+
+
+def _shots_by_segment(storyboard) -> dict[str, list]:
+    from collections import defaultdict
+
+    grouped: dict[str, list] = defaultdict(list)
+    for shot in sorted(storyboard.shots, key=lambda item: item.order):
+        grouped[shot.segment_id].append(shot)
+    return grouped
+
+
+def _encode_delivery_video(in_path: Path, out_path: Path, bitrate: str) -> None:
+    cmd = [
+        "ffmpeg", "-y",
+        "-i", str(in_path),
+        "-c:v", "libx264",
+        "-pix_fmt", "yuv420p",
+        "-b:v", bitrate,
+        "-c:a", "copy",
+        str(out_path),
+    ]
+    subprocess.run(cmd, capture_output=True, text=True, timeout=600, check=True)
+
+
 def compose_video(state: PipiState, out_path: Path) -> RenderOutput:
     sb = state.storyboard
     if sb is None:
         raise RuntimeError("缺少 storyboard")
+    width, height = sb.resolution
 
     work_dir = out_path.parent / "_work"
     work_dir.mkdir(parents=True, exist_ok=True)
+    bitrate = str(state.config.get("output", {}).get("default_bitrate", "8M"))
 
     # 1) voice clips by segment_id
     voice_by_seg = {vc.segment_id: vc for vc in state.voice_clips}
 
     # 2) 给每个 segment 生成对应的合成视频段
     # storyboard.shots 可能多个 shot 对应一个 segment - 我们按 segment 聚合
-    from collections import defaultdict
-    shots_by_seg: dict[str, list] = defaultdict(list)
-    for sh in sb.shots:
-        shots_by_seg[sh.segment_id].append(sh)
+    shots_by_seg = _shots_by_segment(sb)
 
     segment_videos: list[str] = []
     voice_parts: list[str] = []
+    source_audio_parts: list[str] = []
+    source_audio_db_values: list[float] = []
+    has_source_audio = False
     total_duration = 0.0
 
-    # 段间停顿：第一段不加，最后一段不加，中间段 0.08s（自然换气感）
-    inter_gap = 0.08
+    # 段间停顿：第一段不加，最后一段不加，中间段可配置（自然换气感）
+    inter_gap = inter_segment_gap_seconds(state)
     segments = list(state.final_script.segments)
     for idx, seg in enumerate(segments):
         vc = voice_by_seg.get(seg.seg_id)
@@ -197,6 +307,7 @@ def compose_video(state: PipiState, out_path: Path) -> RenderOutput:
         # 按 shot 的相对时长分配 segment 内时长
         shot_dur_total = sum(sh.duration for sh in seg_shots) or seg_duration
         per_shot: list[str] = []
+        per_shot_source_audio: list[str] = []
         accum = 0.0
         for i, sh in enumerate(seg_shots):
             if not sh.asset_path:
@@ -206,8 +317,36 @@ def compose_video(state: PipiState, out_path: Path) -> RenderOutput:
             target = max(target, 0.4)
             accum += target
             adjusted = work_dir / f"adj_{sh.shot_id}.mp4"
-            _adjust_clip(sh.asset_path, target, str(adjusted))
+            _adjust_clip(
+                sh.asset_path,
+                target,
+                str(adjusted),
+                fps=sb.fps,
+                width=width,
+                height=height,
+                shot=sh,
+                state=state,
+            )
             per_shot.append(str(adjusted))
+
+            source_path, db_below = _source_audio_from_shot(sh)
+            source_part = work_dir / f"srcaud_{sh.shot_id}.m4a"
+            if source_path:
+                try:
+                    _adjust_audio_clip(source_path, target, str(source_part))
+                    has_source_audio = True
+                    if db_below is not None:
+                        source_audio_db_values.append(db_below)
+                except Exception as e:
+                    state.add_error(
+                        agent="render",
+                        severity="warning",
+                        message=f"source audio align skipped for {sh.shot_id}: {e}",
+                    )
+                    _silence(target, str(source_part))
+            else:
+                _silence(target, str(source_part))
+            per_shot_source_audio.append(str(source_part))
 
         if not per_shot:
             continue
@@ -219,11 +358,15 @@ def compose_video(state: PipiState, out_path: Path) -> RenderOutput:
             _concat_videos(per_shot, str(seg_video), work_dir)
 
         segment_videos.append(str(seg_video))
+        source_audio_parts.extend(per_shot_source_audio)
         voice_parts.append(vc.audio_path)
         if gap > 0:
             sil = work_dir / f"sil_{seg.seg_id}.wav"
             _silence(gap, str(sil))
             voice_parts.append(str(sil))
+            src_sil = work_dir / f"srcsil_{seg.seg_id}.wav"
+            _silence(gap, str(src_sil))
+            source_audio_parts.append(str(src_sil))
         total_duration += seg_duration
 
     if not segment_videos:
@@ -237,6 +380,11 @@ def compose_video(state: PipiState, out_path: Path) -> RenderOutput:
     concat_voice = work_dir / "concat_voice.m4a"
     _concat_audios(voice_parts, str(concat_voice), work_dir)
 
+    concat_source_audio: Path | None = None
+    if source_audio_parts and has_source_audio:
+        concat_source_audio = work_dir / "concat_source_audio.m4a"
+        _concat_audios(source_audio_parts, str(concat_source_audio), work_dir)
+
     # 5) 找 BGM 并 mix
     bgm_path = None
     try:
@@ -245,7 +393,22 @@ def compose_video(state: PipiState, out_path: Path) -> RenderOutput:
         bgm_path = None
 
     final_audio = work_dir / "final_audio.m4a"
-    if bgm_path and Path(bgm_path).exists():
+    if concat_source_audio and concat_source_audio.exists():
+        try:
+            source_db = min(source_audio_db_values) if source_audio_db_values else float(
+                state.config.get("expression", {}).get("source_audio", {}).get("source_db_below_voice", 22)
+            )
+        except Exception:
+            source_db = 22.0
+        mix_voice_bgm_and_source(
+            str(concat_voice),
+            bgm_path if bgm_path and Path(bgm_path).exists() else None,
+            str(concat_source_audio),
+            str(final_audio),
+            total_duration,
+            source_db_below_voice=source_db,
+        )
+    elif bgm_path and Path(bgm_path).exists():
         mix_voice_and_bgm(str(concat_voice), bgm_path, str(final_audio), total_duration)
     else:
         # 直接用 voice 作为最终音频
@@ -266,6 +429,13 @@ def compose_video(state: PipiState, out_path: Path) -> RenderOutput:
     if proc.returncode != 0:
         raise RuntimeError(f"merge a/v failed: {proc.stderr[:500]}")
 
+    # 6.5) Optional show layout: main video window + subtitle band + bottom title.
+    # It must run before ASS subtitles so captions can sit between the video and title.
+    subtitle_source = pre_subtitle
+    layout_video = work_dir / "layout_pre_sub.mp4"
+    if apply_editorial_layout(pre_subtitle, layout_video, state):
+        subtitle_source = layout_video
+
     # 7) 烧字幕（如果生成了 ASS）
     ass_path = work_dir / "subs.ass"
     has_subs = False
@@ -282,9 +452,10 @@ def compose_video(state: PipiState, out_path: Path) -> RenderOutput:
         rel_ass = os.path.relpath(ass_path, work_dir)
         cmd = [
             ff, "-y",
-            "-i", os.path.relpath(pre_subtitle, work_dir),
+            "-i", os.path.relpath(subtitle_source, work_dir),
             "-vf", f"subtitles={rel_ass}",
             "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-b:v", bitrate,
             "-c:a", "copy",
             os.path.relpath(out_path, work_dir),
         ]
@@ -297,18 +468,19 @@ def compose_video(state: PipiState, out_path: Path) -> RenderOutput:
                 agent="render", severity="warning",
                 message=f"subs burn failed (fallback to no-subs): {proc.stderr[:300]}",
             )
-            subprocess.run(["cp", str(pre_subtitle), str(out_path)], check=True)
+            _encode_delivery_video(subtitle_source, out_path, bitrate)
             has_subs = False
     else:
-        subprocess.run(["cp", str(pre_subtitle), str(out_path)], check=True)
+        _encode_delivery_video(subtitle_source, out_path, bitrate)
 
     # 元信息
     size_b = out_path.stat().st_size if out_path.exists() else 0
     aspect = state.target_aspect
     res = sb.resolution
+    actual_duration = _media_duration(out_path) or total_duration
     return RenderOutput(
         video_path=str(out_path),
-        duration=total_duration,
+        duration=actual_duration,
         resolution=res,
         aspect=aspect,
         file_size_bytes=size_b,

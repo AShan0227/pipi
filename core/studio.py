@@ -1,22 +1,25 @@
 """LangGraph 主编排 - Pipi 工作室的"项目管理"
 
 Pipeline:
-  scout → trend → researcher → screenwriter →
-  audience → hook_engineer → director →
-  voice → visual → editor → critic → publisher
+  scout → trend → researcher → material_scout → material_indexer → script_planner →
+  screenwriter → script_editor → audience → hook_engineer → material_curator → material_backfill →
+  material_reindex → material_recurator → director → voice → visual → editor → critic → publisher
 
 每个节点是一个 agent。状态在节点之间流动 (PipiState)。
 关键节点支持 checkpoint，可暂停等用户输入。
 """
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Any, Callable
 
 import yaml
-from langgraph.graph import END, START, StateGraph
 
 from core.state import PipiState, utcnow
+from telemetry import get_logger
+
+log = get_logger("pipi.pipeline")
 
 
 def load_yaml(path: Path) -> dict:
@@ -31,11 +34,27 @@ def load_config(config_dir: Path) -> tuple[dict, dict]:
 
 def _wrap(agent_callable: Callable[[PipiState], PipiState], phase: str):
     def node(state: PipiState) -> dict:
+        t0 = time.time()
         state.transition(phase)
+        log.info("▶ %s start run=%s", phase, state.run_id)
         try:
             updated = agent_callable(state)
             if updated is None:
                 updated = state
+            elapsed = time.time() - t0
+            if updated.errors:
+                last_error = updated.errors[-1]
+                log.info(
+                    "✓ %s done %.1fs errors=%s last=%s:%s",
+                    phase,
+                    elapsed,
+                    len(updated.errors),
+                    last_error.agent,
+                    last_error.message[:120],
+                )
+            else:
+                log.info("✓ %s done %.1fs", phase, elapsed)
+            _save_phase_snapshot(updated)
             return updated.model_dump()
         except Exception as e:
             import traceback
@@ -45,20 +64,34 @@ def _wrap(agent_callable: Callable[[PipiState], PipiState], phase: str):
                 message=str(e),
                 traceback=traceback.format_exc(),
             )
+            log.exception("✗ %s failed run=%s: %s", phase, state.run_id, e)
+            _save_phase_snapshot(state)
             return state.model_dump()
 
     return node
 
 
-def build_graph() -> StateGraph:
+def _save_phase_snapshot(state: PipiState) -> None:
+    """Best-effort per-node snapshot for debugging stalled/degraded runs."""
+    try:
+        data_dir = Path(state.config.get("data_dir", "./data"))
+        state.save_snapshot(data_dir)
+    except Exception as e:
+        log.warning("snapshot failed phase=%s run=%s: %s", state.current_phase, state.run_id, e)
+
+
+def build_graph():
     """构建主 pipeline 图
 
     简化版：取消 audience↔hook_engineer 自循环（容易 langgraph 死循环），
     改成单次走完。如果未来想多轮迭代，在 hook_engineer 内部多次调用 audience。
     """
+    from langgraph.graph import END, START, StateGraph
+
     from agents import (
-        producer, scout, trend, researcher, visual_treatment, screenwriter,
-        audience, hook_engineer, director, editor, critic, vision_critic, publisher,
+        producer, scout, trend, researcher, material_scout, material_indexer,
+        visual_treatment, script_planner, screenwriter, script_editor, audience,
+        hook_engineer, material_curator, material_backfill, director, editor, critic, vision_critic, publisher,
     )
     from expression.voice.engine import voice_pipeline
     from expression.visual.engine import visual_pipeline
@@ -69,10 +102,18 @@ def build_graph() -> StateGraph:
     graph.add_node("scout", _wrap(scout.run, "scout"))
     graph.add_node("trend", _wrap(trend.run, "trend"))
     graph.add_node("researcher", _wrap(researcher.run, "researcher"))
+    graph.add_node("material_scout", _wrap(material_scout.run, "material_scout"))
+    graph.add_node("material_indexer", _wrap(material_indexer.run, "material_indexer"))
     graph.add_node("visual_treatment", _wrap(visual_treatment.run, "visual_treatment"))
+    graph.add_node("script_planner", _wrap(script_planner.run, "script_planner"))
     graph.add_node("screenwriter", _wrap(screenwriter.run, "screenwriter"))
+    graph.add_node("script_editor", _wrap(script_editor.run, "script_editor"))
     graph.add_node("audience", _wrap(audience.run, "audience"))
     graph.add_node("hook_engineer", _wrap(hook_engineer.run, "hook_engineer"))
+    graph.add_node("material_curator", _wrap(material_curator.run, "material_curator"))
+    graph.add_node("material_backfill", _wrap(material_backfill.run, "material_backfill"))
+    graph.add_node("material_reindex", _wrap(material_indexer.run, "material_reindex"))
+    graph.add_node("material_recurator", _wrap(material_curator.run, "material_recurator"))
     graph.add_node("director", _wrap(director.run, "director"))
     graph.add_node("voice", _wrap(voice_pipeline, "voice"))
     graph.add_node("visual", _wrap(visual_pipeline, "visual"))
@@ -86,11 +127,19 @@ def build_graph() -> StateGraph:
     graph.add_edge("producer", "scout")
     graph.add_edge("scout", "trend")
     graph.add_edge("trend", "researcher")
-    graph.add_edge("researcher", "visual_treatment")
-    graph.add_edge("visual_treatment", "screenwriter")
-    graph.add_edge("screenwriter", "audience")
+    graph.add_edge("researcher", "material_scout")
+    graph.add_edge("material_scout", "material_indexer")
+    graph.add_edge("material_indexer", "visual_treatment")
+    graph.add_edge("visual_treatment", "script_planner")
+    graph.add_edge("script_planner", "screenwriter")
+    graph.add_edge("screenwriter", "script_editor")
+    graph.add_edge("script_editor", "audience")
     graph.add_edge("audience", "hook_engineer")
-    graph.add_edge("hook_engineer", "director")
+    graph.add_edge("hook_engineer", "material_curator")
+    graph.add_edge("material_curator", "material_backfill")
+    graph.add_edge("material_backfill", "material_reindex")
+    graph.add_edge("material_reindex", "material_recurator")
+    graph.add_edge("material_recurator", "director")
     graph.add_edge("director", "voice")
     graph.add_edge("voice", "visual")
     graph.add_edge("visual", "editor")
@@ -129,6 +178,7 @@ class Studio:
             target_aspect=aspect or self.studio_cfg["output"]["default_aspect"],
             target_length_seconds=length or self.studio_cfg["output"]["default_length_seconds"],
             dialogue_mode=dialogue_mode or self.studio_cfg["expression"]["default_mode"],
+            dialogue_mode_locked=dialogue_mode is not None,
         )
 
     def run(self, state: PipiState | None = None, **brief_kwargs) -> PipiState:

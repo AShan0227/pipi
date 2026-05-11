@@ -31,8 +31,6 @@ def render(shot: Shot, out_path: str, state: PipiState) -> str:
         text = raw_text[:12] + "！"
     else:
         text = raw_text or "?!"
-    is_freeze = shot.visual_engine == "freeze_frame"
-
     # 静态帧
     img = Image.new("RGB", (width, height), bg)
     draw = ImageDraw.Draw(img)
@@ -58,17 +56,8 @@ def render(shot: Shot, out_path: str, state: PipiState) -> str:
     png_path = out_p.with_suffix(".png")
     img.save(png_path)
 
-    # 抖动效果（reaction）或定格（freeze_frame）
-    if is_freeze:
-        vf = f"scale={width}:{height},setsar=1"
-    else:
-        # 屏幕震动 - zoom + 抖动
-        vf = (
-            f"scale={width}:{height},"
-            f"zoompan=z='min(1+0.04*sin(2*PI*on/{int(fps/3)}),1.06)':"
-            f"x='iw/2-(iw/zoom/2)+sin(on/3)*8':y='ih/2-(ih/zoom/2)+cos(on/3)*8':"
-            f"d=1:s={width}x{height},setsar=1"
-        )
+    # 保持定格。早期 reaction 抖动在手机竖屏上容易显得廉价。
+    vf = f"scale={width}:{height},setsar=1,fps={fps}"
 
     cmd = [
         "ffmpeg", "-y",

@@ -4,6 +4,8 @@ from __future__ import annotations
 import hashlib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
+from core.news_filters import filter_and_rank_source_items
+from core.quality_guards import clean_source_items
 from core.state import PipiState, SourceItem
 from sources import REGISTRY
 
@@ -49,6 +51,39 @@ def run(state: PipiState) -> PipiState:
                 seen_keys.add(k)
                 all_items.append(it)
 
+    all_items = clean_source_items(all_items)
+    window_days = int(state.config.get("selection", {}).get("date_window_days", 0))
+    keep_undated = bool(state.config.get("selection", {}).get("keep_undated_items", True))
+    all_items, filter_stats = filter_and_rank_source_items(
+        all_items,
+        user_brief=state.user_brief,
+        window_days=window_days,
+        keep_undated=keep_undated,
+    )
+    state.add_decision(
+        agent="scout",
+        decision_type="source_filter_rank",
+        chosen=filter_stats,
+        rationale="按日期、AI 相关性、来源权威性和异常 URL 清洗后排序。",
+    )
+
+    if not all_items:
+        fallback_title = state.user_brief or "今日 AI 大事：从最新热点里挑一个可讲的行业信号"
+        all_items.append(SourceItem(
+            source="fallback",
+            source_category="diagnostic",
+            url="about:pipi-fallback",
+            title=fallback_title,
+            summary="信息源没有返回可用内容，使用用户 brief 或诊断选题继续跑完整产片链路。",
+            metrics={"fallback": True},
+        ))
+        state.add_error(
+            agent="scout",
+            severity="warning",
+            message="所有信息源均未返回可用内容，使用 fallback item 继续 pipeline",
+        )
+
+    all_items = clean_source_items(all_items)
     state.raw_items = all_items
     state.add_decision(
         agent="scout",

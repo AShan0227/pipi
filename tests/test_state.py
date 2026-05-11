@@ -8,6 +8,7 @@ def test_state_creates():
     s = PipiState(target_length_seconds=120)
     assert s.run_id.startswith("run_")
     assert s.target_aspect == "portrait"
+    assert s.dialogue_mode_locked is False
 
 
 def test_decision_trace_appends():

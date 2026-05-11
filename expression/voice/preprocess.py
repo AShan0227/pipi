@@ -163,7 +163,7 @@ TERM_MAP = {
 
 # 数字单位 → 中文
 NUM_SUFFIX = {
-    "B": "亿",       # billion 但中国语境通常说"亿"
+    "B": "十亿",
     "M": "百万",
     "K": "千",
     "k": "千",
@@ -175,7 +175,13 @@ def _replace_terms(text: str) -> str:
     """替换术语 - 长 key 优先"""
     keys = sorted(TERM_MAP.keys(), key=len, reverse=True)
     for k in keys:
-        if k in text:
+        if not k:
+            continue
+        # ASCII 术语必须按词边界替换，避免 PRDDeepSeek 被 PR 误切。
+        if re.fullmatch(r"[A-Za-z0-9 ._+&/-]+", k):
+            pattern = re.compile(rf"(?<![A-Za-z0-9_-]){re.escape(k)}(?![A-Za-z0-9_-])")
+            text = pattern.sub(TERM_MAP[k], text)
+        elif k in text:
             text = text.replace(k, TERM_MAP[k])
     return text
 
@@ -192,6 +198,14 @@ def _number_with_suffix(text: str) -> str:
     """50B / 130亿 → 处理"""
     def repl(m):
         num, sfx = m.group(1), m.group(2)
+        try:
+            value = float(num)
+        except ValueError:
+            value = None
+        if sfx == "B" and value is not None:
+            value *= 10
+            display = f"{value:g}"
+            return f"{display}亿"
         unit = NUM_SUFFIX.get(sfx, sfx)
         return f"{num}{unit}"
     return re.sub(r"(\d+(?:\.\d+)?)\s*([BKMTk])(?=[^a-zA-Z]|$)", repl, text)
@@ -218,28 +232,54 @@ def _normalize_punct(text: str) -> str:
             .replace("!", "！")
             .replace(";", "；")
             .replace(":", "：")
-            .replace("--", "——")
             .replace("---", "——")
+            .replace("--", "——")
             )
+
+
+def _normalize_model_spacing(text: str) -> str:
+    """Make mixed Chinese/English model names easier for TTS to parse."""
+    text = re.sub(r"(?<![A-Za-z])(Claude)(Opus|Sonnet|Haiku)(?=\d|\b)", r"\1 \2", text)
+    text = re.sub(r"(?<![A-Za-z])(Claude\s+(?:Opus|Sonnet|Haiku))(\d)", r"\1 \2", text)
+    text = re.sub(r"(?<![A-Za-z])(ChatGPT)(\d)", r"\1 \2", text)
+    text = re.sub(r"(?<![A-Za-z])(GPT)(\d)", r"\1 \2", text)
+    text = re.sub(r"([\u4e00-\u9fff])([A-Za-z0-9])", r"\1 \2", text)
+    text = re.sub(r"([A-Za-z0-9])([\u4e00-\u9fff])", r"\1 \2", text)
+    return text
+
+
+def _natural_breaks(text: str, purpose: str | None = None) -> str:
+    """Insert light punctuation so edge-tts does not run clauses together."""
+    text = re.sub(r"^(所以|但是|但|先看|再看|记住)(?![，。！？])", r"\1，", text)
+    text = re.sub(r"(不是[^，。！？]{2,18})是", r"\1，是", text)
+    text = re.sub(r"(说明|意味着|真正变化在|真正的问题是|关键是|问题来了)(?![，。！？])", r"\1，", text)
+    text = re.sub(r"(?<![，。！？])\s*(但是|但|而是|所以|如果|这里|真正|关键|别只|不是)\s*", r"，\1", text)
+    text = re.sub(r"，{2,}", "，", text).strip("，")
+    if purpose in {"hook", "punchline"}:
+        text = re.sub(r"！+", "！", text)
+    return text
 
 
 def _strip_url_etc(text: str) -> str:
     """去掉 URL / @用户名 / # 标签 - TTS 念这些没意义"""
     text = re.sub(r"https?://\S+", "", text)
+    text = re.sub(r"@[A-Za-z0-9_.-]+", "", text)
     text = re.sub(r"#\w+", "", text)
     return text
 
 
-def for_tts(text: str) -> str:
+def for_tts(text: str, purpose: str | None = None) -> str:
     """主入口 - 把段落文字预处理给 TTS"""
     if not text:
         return ""
     text = _strip_url_etc(text)
+    text = _normalize_model_spacing(text)
     text = _replace_terms(text)
     text = _percent(text)
     text = _number_with_suffix(text)
     text = _spaced_letters(text)
     text = _normalize_punct(text)
+    text = _natural_breaks(text, purpose=purpose)
     # 收尾：去掉多余空白
     text = re.sub(r"\s+", " ", text).strip()
     return text

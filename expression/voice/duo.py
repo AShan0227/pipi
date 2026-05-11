@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from core.state import PipiState, Speaker
-from expression.voice.single import _edge_synth
+from expression.voice.single import _delivery_settings, _edge_synth
 
 # 两个性格鲜明的音色
 DUO_VOICES = {
@@ -12,11 +12,25 @@ DUO_VOICES = {
 }
 
 
-def synth_duo(text: str, speaker: Speaker, out_path: str, state: PipiState) -> float:
+def synth_duo(text: str, speaker: Speaker, out_path: str, state: PipiState, segment=None) -> float:
     from expression.voice.preprocess import for_tts
-    text = for_tts(text)
+    text = for_tts(text, purpose=getattr(segment, "purpose", None))
 
     voice, rate = DUO_VOICES.get(speaker, DUO_VOICES[Speaker.NARRATOR])
     cfg = state.config.get("expression", {}).get("voices", {}).get("duo", {})
     voice = cfg.get(speaker.value, voice)
-    return _edge_synth(text, voice, rate, "+0Hz", out_path)
+    rate, pitch = _delivery_settings(state, segment, rate, "+0Hz")
+    from expression.voice.cosyvoice import provider_failure_should_raise, synth_cosyvoice, wants_cosyvoice
+    if wants_cosyvoice(state):
+        try:
+            return synth_cosyvoice(text, out_path, state, speaker=speaker, segment=segment)
+        except Exception as e:
+            if hasattr(state, "add_error"):
+                state.add_error(
+                    agent="voice",
+                    severity="warning",
+                    message=f"CosyVoice 本地配音失败，回落 edge-tts: {e}",
+                )
+            if provider_failure_should_raise(state):
+                raise
+    return _edge_synth(text, voice, rate, pitch, out_path)

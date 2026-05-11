@@ -4,12 +4,12 @@
 - code_video 只用于"必须有文字版面"的场景：标题卡 / 数据图 / 对比表
 - 普通陈述/类比/上下文 → image_motion (Pollinations + Ken Burns)
 - AI 生成视频 → ai_gen (HappyHorse 等)，失败回落 image_motion
-- 检索式 → broll (Pexels)，失败回落 image_motion
-- 新闻片段 → clip_search (yt-dlp)，失败回落 broll → image_motion
+- 检索式 → broll (Pexels/本地开放视频)，失败优先回落无文字 image_motion
+- 新闻片段 → clip_search (yt-dlp)，失败优先回落无文字 image_motion
 - reaction / freeze_frame 保留（综艺感）
 
 调用链：
-  ai_gen / broll / clip_search 失败 → image_motion → code_video（最后兜底）
+  broll / clip_search 失败 → image_motion；code_video 只给结构化数据卡兜底
 """
 from __future__ import annotations
 
@@ -18,18 +18,65 @@ from pathlib import Path
 
 from core.state import PipiState, Shot
 from expression.visual import (
-    ai_gen, animation, broll, clip_search, code_video, image_motion, reactions, screenshot,
+    ai_gen, animation, broll, clip_search, code_video, comfy_image, html_anim, image_motion, reactions, screenshot,
 )
 
 
-def _fallback_chain(shot: Shot, asset_path: Path, state: PipiState) -> None:
+def _no_text_visual_fallback_prompt(shot: Shot) -> None:
+    shot.visual_prompt = (
+        "AI news documentary context, product interface and newsroom workflow, "
+        "stable vertical frame, no readable text, no watermark"
+    )
+    shot.caption_overlay = ""
+
+
+def _no_fallback_mode(state: PipiState) -> bool:
+    return bool(((state.config or {}).get("pipeline", {}) or {}).get("no_fallback_mode", False))
+
+
+def _fallback_chain(shot: Shot, asset_path: Path, state: PipiState, engine: str | None = None) -> None:
     """主 engine 失败时的降级链
     image_motion 是关键 - 用 AI 生图 + Ken Burns，不依赖任何 API key
     """
+    if _no_fallback_mode(state):
+        state.add_error(
+            agent="visual",
+            severity="error",
+            message=f"shot {shot.shot_id} ({engine}) failed; no_fallback_mode 禁止视觉兜底",
+        )
+        return
+    if engine == "screenshot":
+        try:
+            screenshot._render_no_text_source_fallback(shot, str(asset_path), state)
+            shot.asset_path = str(asset_path)
+            shot.asset_status = "ready_fallback_image_motion"
+            return
+        except Exception:
+            pass
+    if engine == "animation":
+        try:
+            code_video.render(shot, str(asset_path), state, force_fallback=True)
+            shot.asset_path = str(asset_path)
+            shot.asset_status = "ready_fallback_code_video"
+            return
+        except Exception:
+            pass
+    if engine in {"broll", "clip_search", "screen_capture"}:
+        try:
+            _no_text_visual_fallback_prompt(shot)
+            image_motion.render(shot, str(asset_path), state)
+            shot.asset_path = str(asset_path)
+            shot.asset_status = "ready_fallback_image_motion"
+            return
+        except Exception:
+            pass
     try:
         image_motion.render(shot, str(asset_path), state)
         shot.asset_path = str(asset_path)
-        shot.asset_status = "ready_fallback_image_motion"
+        if shot.asset_status == "failed":
+            shot.asset_status = "ready_fallback_image_motion"
+        elif not shot.asset_status.startswith("ready"):
+            shot.asset_status = "ready_fallback_image_motion"
         return
     except Exception:
         pass
@@ -51,46 +98,91 @@ def generate_shot(state: PipiState, shot: Shot, out_dir: Path) -> Shot:
     try:
         if engine == "code_video":
             code_video.render(shot, str(asset_path), state)
+        elif engine == "html_anim":
+            try:
+                html_anim.render(shot, str(asset_path), state)
+            except Exception as e:
+                if _no_fallback_mode(state):
+                    raise RuntimeError(f"html_anim failed with no_fallback_mode: {e}") from e
+                state.add_error(agent="visual", severity="warning",
+                                message=f"html_anim 失败回落 code_video: {e}")
+                code_video.render(shot, str(asset_path), state, force_fallback=True)
+                shot.asset_status = "ready_fallback_code_video"
         elif engine == "image_motion":
             image_motion.render(shot, str(asset_path), state)
         elif engine == "ai_gen":
             try:
                 ai_gen.render(shot, str(asset_path), state)
             except Exception as e:
+                if _no_fallback_mode(state):
+                    raise RuntimeError(f"ai_gen failed with no_fallback_mode: {e}") from e
                 state.add_error(agent="visual", severity="warning",
                                 message=f"ai_gen 失败回落 image_motion: {e}")
                 image_motion.render(shot, str(asset_path), state)
+        elif engine == "comfy_image":
+            try:
+                comfy_image.render(shot, str(asset_path), state)
+            except Exception as e:
+                if _no_fallback_mode(state):
+                    raise RuntimeError(f"comfy_image failed with no_fallback_mode: {e}") from e
+                state.add_error(agent="visual", severity="warning",
+                                message=f"comfy_image 失败回落本地无文字视觉: {e}")
+                _no_text_visual_fallback_prompt(shot)
+                image_motion.render(shot, str(asset_path), state)
+                shot.asset_status = "ready_fallback_image_motion_local"
         elif engine == "broll":
             try:
                 broll.render(shot, str(asset_path), state)
             except Exception as e:
+                if _no_fallback_mode(state):
+                    raise RuntimeError(f"broll failed with no_fallback_mode: {e}") from e
                 state.add_error(agent="visual", severity="warning",
                                 message=f"broll 失败回落 image_motion: {e}")
+                _no_text_visual_fallback_prompt(shot)
                 image_motion.render(shot, str(asset_path), state)
+                shot.asset_status = "ready_fallback_image_motion"
         elif engine == "clip_search":
             try:
                 clip_search.render(shot, str(asset_path), state)
             except Exception as e:
+                if _no_fallback_mode(state):
+                    raise RuntimeError(f"clip_search failed with no_fallback_mode: {e}") from e
                 state.add_error(agent="visual", severity="warning",
                                 message=f"clip_search 失败回落 image_motion: {e}")
+                _no_text_visual_fallback_prompt(shot)
                 image_motion.render(shot, str(asset_path), state)
+                shot.asset_status = "ready_fallback_image_motion"
         elif engine == "screenshot":
             try:
                 screenshot.render(shot, str(asset_path), state)
             except Exception as e:
+                if _no_fallback_mode(state):
+                    raise RuntimeError(f"screenshot failed with no_fallback_mode: {e}") from e
                 state.add_error(agent="visual", severity="warning",
-                                message=f"screenshot 失败回落 image_motion: {e}")
-                image_motion.render(shot, str(asset_path), state)
+                                message=f"screenshot 失败回落无文字视觉: {e}")
+                screenshot._render_no_text_source_fallback(shot, str(asset_path), state)
+                shot.asset_status = "ready_fallback_image_motion"
         elif engine == "animation":
             try:
                 animation.render(shot, str(asset_path), state)
             except Exception as e:
+                if _no_fallback_mode(state):
+                    raise RuntimeError(f"animation failed with no_fallback_mode: {e}") from e
                 state.add_error(agent="visual", severity="warning",
-                                message=f"animation 失败回落 image_motion: {e}")
-                image_motion.render(shot, str(asset_path), state)
+                                message=f"animation 失败回落 code_video: {e}")
+                code_video.render(shot, str(asset_path), state, force_fallback=True)
+                shot.asset_status = "ready_fallback_code_video"
         elif engine in ("reaction", "freeze_frame"):
-            reactions.render(shot, str(asset_path), state)
+            shot.visual_prompt = (
+                "AI news documentary context, product interface and newsroom workflow, "
+                "stable vertical frame, no readable text, no watermark, local no-text template"
+            )
+            shot.caption_overlay = ""
+            image_motion.render(shot, str(asset_path), state)
+            shot.asset_status = "ready_no_text_image_motion"
         else:
+            if _no_fallback_mode(state):
+                raise RuntimeError(f"unknown visual_engine with no_fallback_mode: {engine}")
             # 未知 engine 默认 image_motion
             image_motion.render(shot, str(asset_path), state)
 
@@ -99,18 +191,47 @@ def generate_shot(state: PipiState, shot: Shot, out_dir: Path) -> Shot:
             shot.asset_status = "ready"
     except Exception as e:
         shot.asset_status = "failed"
-        state.add_error(agent="visual", severity="warning",
+        state.add_error(agent="visual", severity="error" if _no_fallback_mode(state) else "warning",
                         message=f"shot {shot.shot_id} ({engine}) failed: {e}")
-        _fallback_chain(shot, asset_path, state)
+        if not _no_fallback_mode(state):
+            _fallback_chain(shot, asset_path, state, engine)
 
     # 验证产出尺寸 - 太小说明是退化的文字卡
     if shot.asset_path and Path(shot.asset_path).exists():
         size_kb = Path(shot.asset_path).stat().st_size / 1024
-        if size_kb < 80 and engine not in ("code_video", "freeze_frame", "reaction"):
-            # 抽检：本应有真实画面的 shot 文件太小，强制重做
-            state.add_error(agent="visual", severity="warning",
-                            message=f"shot {shot.shot_id} 产出仅 {size_kb:.0f}KB，强制 image_motion 重做")
-            _fallback_chain(shot, asset_path, state)
+        static_ok = engine in ("animation", "code_video", "html_anim", "screenshot", "freeze_frame", "reaction")
+        local_video_ok = shot.asset_status == "ready_local_video" or (
+            engine == "broll" and '"kind": "open_video"' in (shot.visual_prompt or "")
+        )
+        fallback_ok = shot.asset_status.startswith("ready_fallback")
+        if size_kb < 80 and not static_ok and not fallback_ok and not local_video_ok:
+            if _no_fallback_mode(state):
+                shot.asset_status = "failed"
+                state.add_error(
+                    agent="visual",
+                    severity="error",
+                    message=f"shot {shot.shot_id} 产出仅 {size_kb:.0f}KB，no_fallback_mode 阻止补位重做",
+                )
+                return shot
+            # 抽检：本应有真实画面的 shot 文件太小，强制补位重做。若补位成功，
+            # 记为决策而不是错误，避免完整链路明明可交付却显示红灯。
+            before_status = shot.asset_status
+            _fallback_chain(shot, asset_path, state, engine)
+            if shot.asset_status.startswith("ready"):
+                state.add_decision(
+                    agent="visual",
+                    decision_type="asset_recovered",
+                    chosen={
+                        "shot_id": shot.shot_id,
+                        "engine": engine,
+                        "size_kb": round(size_kb, 1),
+                        "from_status": before_status,
+                        "to_status": shot.asset_status,
+                    },
+                )
+            else:
+                state.add_error(agent="visual", severity="warning",
+                                message=f"shot {shot.shot_id} 产出仅 {size_kb:.0f}KB，补位失败")
 
     return shot
 

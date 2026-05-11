@@ -1,0 +1,70 @@
+{
+  "created_at": "2026-05-11T01:31:16+0800",
+  "elapsed_seconds": 533.63,
+  "quick": false,
+  "no_fallback_mode": false,
+  "length": 45,
+  "comfyui": {
+    "requested": false,
+    "enabled": false,
+    "reason": "server unavailable: http://127.0.0.1:8188",
+    "base_url": "http://127.0.0.1:8188",
+    "workflow_path": "/Users/sylvan/Documents/Playground/播客/config/comfyui_workflows/empty_image_api.json"
+  },
+  "results": [
+    {
+      "run_id": "run_46612ebca68a",
+      "phase": "publisher",
+      "video_path": "data/runs/run_46612ebca68a/final.mp4",
+      "duration": 37.463,
+      "resolution": [
+        1080,
+        1920
+      ],
+      "errors": [],
+      "error_count": 0,
+      "engines": {
+        "screenshot": 10,
+        "html_anim": 3
+      },
+      "asset_status": {
+        "ready_local_screenshot": 9,
+        "ready_fallback_image_motion_local": 1,
+        "ready_html_anim": 3
+      },
+      "material_assets": {
+        "article": 10,
+        "web_screenshot": 7,
+        "open_video": 4,
+        "open_image": 1,
+        "video_query": 13,
+        "video_clip": 30
+      },
+      "ready_material_assets": {
+        "web_screenshot": 5,
+        "open_video": 3,
+        "video_clip": 30
+      },
+      "candidate_video_queries": 9,
+      "material_readiness": {
+        "ready_visual_assets": 38,
+        "ready_gate_assets": 43,
+        "ready_videos": 33,
+        "ready_screenshots": 5,
+        "ready_sources": 8,
+        "ready_articles": 7,
+        "animation_data": 5,
+        "candidate_video_queries": 9,
+        "by_ready_visual_kind": {
+          "web_screenshot": 5,
+          "open_video": 3,
+          "video_clip": 30
+        },
+        "total_assets": 65
+      },
+      "comfyui_decisions": 1,
+      "topic": "0509 AI 大事：Anthropic 增长、Meta AI 转型、OncoAgent、TerminalBench 和 AI 行业落地争议，最终修复验证，重点检查开头代表素材、真实来源截图、泛视频不误配",
+      "comfyui_enabled": false
+    }
+  ]
+}

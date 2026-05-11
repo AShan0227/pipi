@@ -51,7 +51,7 @@ def run(state: PipiState) -> PipiState:
         state.target_aspect = fmt["aspect"]
     if fmt.get("length_seconds"):
         state.target_length_seconds = int(fmt["length_seconds"])
-    if fmt.get("dialogue_mode"):
+    if fmt.get("dialogue_mode") and not state.dialogue_mode_locked:
         state.dialogue_mode = fmt["dialogue_mode"]
 
     state.add_decision(

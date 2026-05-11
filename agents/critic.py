@@ -56,6 +56,22 @@ def _check_hard_rules(state: PipiState, rules: dict) -> list[dict]:
     return issues
 
 
+def _dedupe_issues(issues: list[dict]) -> list[dict]:
+    seen: set[tuple[str, str, str]] = set()
+    out: list[dict] = []
+    for issue in issues:
+        key = (
+            str(issue.get("severity", "")),
+            str(issue.get("where", "")),
+            str(issue.get("what", "")),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(issue)
+    return out
+
+
 def run(state: PipiState) -> PipiState:
     if not state.final_script:
         return state
@@ -69,9 +85,17 @@ def run(state: PipiState) -> PipiState:
     from quality.hook_frame import hook_strength
     from quality.pacing import analyze_pacing
     from quality.consistency import check_consistency
+    from quality.scorecard import score_state
     h = hook_strength(script)
     p = analyze_pacing(script)
     c = check_consistency(state)
+    scorecard = score_state(state)
+    for issue in c.get("issues", []):
+        hard_issues.append({
+            "severity": "warn",
+            "where": "consistency",
+            "what": issue,
+        })
 
     # LLM 整体评估
     sys_prompt = render_brand_block(state.brand) + "\n\n" + load_prompt("critic/quality_check.md")
@@ -91,6 +115,8 @@ def run(state: PipiState) -> PipiState:
 - hook_3s: {h.get('score', 0)}
 - pacing: {p.get('score', 0)}
 - consistency: {c.get('score', 0)}
+- consistency_metrics: {json.dumps(c.get('metrics', {}), ensure_ascii=False)}
+- pipi_scorecard: {json.dumps(scorecard, ensure_ascii=False)}
 
 ## 段落自评分
 {json.dumps([{
@@ -112,6 +138,8 @@ def run(state: PipiState) -> PipiState:
 
     # 合并 hard issues
     verdict.setdefault("issues", []).extend(hard_issues)
+    verdict["scorecard"] = scorecard
+    verdict["issues"] = _dedupe_issues(verdict.get("issues", []))
     if any(i.get("severity") == "error" for i in verdict.get("issues", [])):
         verdict["verdict"] = "reject"
 

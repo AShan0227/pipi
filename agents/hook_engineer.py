@@ -2,9 +2,89 @@
 from __future__ import annotations
 
 import json
+import re
 
 from agents._helpers import call_llm_json, load_prompt, render_brand_block
-from core.state import HookEdit, PipiState
+from core.material_contract import bind_script_to_material
+from core.quality_guards import ensure_hook_edits, enforce_script_guards
+from core.state import HookEdit, PipiState, Segment
+
+
+def _clean_hook_text(text: str) -> str:
+    cleaned = str(text or "")
+    for bad in ("哦不对", "反正差不多", "据悉", "据了解", "记住，。"):
+        cleaned = cleaned.replace(bad, "")
+    for old, new in {
+        "，。": "。",
+        "。。": "。",
+        "！！": "！",
+        "？？": "？",
+    }.items():
+        cleaned = cleaned.replace(old, new)
+    return cleaned.strip(" ，。；;")
+
+
+_CORRECTION_BAIT_RE = re.compile(r"(故意|小错|说错|错一位|纠错欲|骗纠错|版本号说错)")
+_FACT_TOKEN_RE = re.compile(
+    r"(?ix)"
+    r"\b(?:GPT|Claude|Gemini|Llama|Qwen|DeepSeek|Sora|Veo|Kling|Vidu)"
+    r"[-\s]?[A-Za-z]*\s*\d+(?:\.\d+)?\b"
+    r"|"
+    r"\b\d+(?:\.\d+)?\s*(?:%|％|倍|x|X|B|M|K|T|亿|万|百万|千万|十亿|万亿)?\b"
+)
+
+
+def _fact_tokens(text: str) -> set[str]:
+    tokens: set[str] = set()
+    for match in _FACT_TOKEN_RE.finditer(text or ""):
+        token = re.sub(r"\s+", "", match.group(0)).lower()
+        if token:
+            tokens.add(token)
+    return tokens
+
+
+def _trusted_context_text(state: PipiState) -> str:
+    chunks: list[str] = []
+    topic = state.selected_topic
+    if topic:
+        chunks.extend([topic.title, topic.angle, topic.why_now, " ".join(topic.keywords or [])])
+        for item in topic.source_items:
+            chunks.extend([item.title, item.summary or "", item.full_text or "", item.url])
+    pack = state.research_pack
+    if pack:
+        chunks.append(json.dumps({
+            "facts": pack.facts,
+            "quotes": pack.quotes,
+            "numbers": pack.numbers,
+            "backstory": pack.backstory,
+            "related_drama": pack.related_drama,
+            "counter_views": pack.counter_views,
+        }, ensure_ascii=False))
+    material_pack = state.material_pack
+    if material_pack:
+        for asset in material_pack.assets:
+            chunks.extend([asset.title, asset.description, asset.purpose, asset.source_url])
+    return "\n".join(str(c) for c in chunks if c)
+
+
+def _hook_edit_is_safe(edit: dict, segment: Segment, state: PipiState) -> tuple[bool, str]:
+    rationale = str(edit.get("rationale") or "")
+    after = str(edit.get("after") or "")
+    before = str(edit.get("before") or segment.text or "")
+    action = str(edit.get("action") or "")
+    combined = f"{rationale}\n{after}"
+    if _CORRECTION_BAIT_RE.search(combined):
+        return False, "correction_bait"
+    if action == "plant" and any(word in rationale for word in ("错", "纠正", "纠错")):
+        return False, "unsafe_plant"
+    cleaned_after = _clean_hook_text(after)
+    if not cleaned_after:
+        return False, "empty_after"
+    allowed = _fact_tokens(before) | _fact_tokens(_trusted_context_text(state))
+    introduced = _fact_tokens(cleaned_after) - allowed
+    if introduced:
+        return False, f"unsupported_fact_tokens:{','.join(sorted(introduced))}"
+    return True, ""
 
 
 def run(state: PipiState) -> PipiState:
@@ -64,7 +144,16 @@ def run(state: PipiState) -> PipiState:
             continue
         action = e.get("action", "amplify")
         before = e.get("before") or seg_map[seg_id].text
-        after = e.get("after") or before
+        after = _clean_hook_text(e.get("after") or before)
+        ok, reason = _hook_edit_is_safe({**e, "before": before, "after": after}, seg_map[seg_id], state)
+        if not ok:
+            state.add_decision(
+                agent="hook_engineer",
+                decision_type="rejected_hook_edit",
+                chosen={"segment_id": seg_id, "reason": reason, "action": action},
+                confidence=0.82,
+            )
+            continue
 
         edit = HookEdit(
             segment_id=seg_id,
@@ -79,12 +168,28 @@ def run(state: PipiState) -> PipiState:
         if action != "suppress":  # apply
             seg_map[seg_id].text = after
 
+    script.hook = _clean_hook_text(script.hook)
+    script.outro = _clean_hook_text(script.outro)
+    for seg in script.segments:
+        seg.text = _clean_hook_text(seg.text)
+    script = enforce_script_guards(script, state.dialogue_mode, state.target_length_seconds)
+    script, material_report = bind_script_to_material(script, state)
     state.hook_edits.extend(hook_edits)
     state.final_script = script
+    ensure_hook_edits(state)
 
-    state.add_decision(
-        agent="hook_engineer",
-        decision_type="hook_edits",
-        chosen={"applied_count": len(hook_edits)},
-    )
+    if hook_edits:
+        state.add_decision(
+            agent="hook_engineer",
+            decision_type="hook_edits",
+            chosen={"applied_count": len(hook_edits), "material_contract": material_report},
+        )
+    else:
+        state.add_decision(
+            agent="hook_engineer",
+            decision_type="material_contract_rebind",
+            chosen=material_report,
+            rationale="hook 修改后重新绑定脚本段落与素材，避免字幕偏离可用画面。",
+            confidence=0.74,
+        )
     return state

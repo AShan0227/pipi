@@ -4,10 +4,16 @@ from agents import (
     scout,
     trend,
     researcher,
+    material_scout,
+    material_indexer,
     visual_treatment,
+    script_planner,
     screenwriter,
+    script_editor,
     audience,
     hook_engineer,
+    material_curator,
+    material_backfill,
     director,
     editor,
     critic,
@@ -16,7 +22,10 @@ from agents import (
 )
 
 __all__ = [
-    "producer", "scout", "trend", "researcher", "visual_treatment", "screenwriter",
-    "audience", "hook_engineer", "director", "editor", "critic",
+    "producer", "scout", "trend", "researcher", "material_scout", "material_indexer",
+    "visual_treatment", "script_planner", "screenwriter", "script_editor",
+    "audience", "hook_engineer", "material_curator",
+    "material_backfill",
+    "director", "editor", "critic",
     "vision_critic", "publisher",
 ]

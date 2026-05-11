@@ -1,0 +1,166 @@
+{
+  "id": "ai_news_20260509_light",
+  "date": "2026-05-09",
+  "timezone": "Asia/Shanghai",
+  "coverage_window": "2026-05-09 AI 大事 benchmark prompt, extracted from PIPI run_40363b8a486e",
+  "title_cn": "AI行业冰火两重天：Anthropic年翻10倍，Meta员工却痛苦到上头条",
+  "title_en": "0509 AI News Benchmark",
+  "angle_cn": "不是单点仓库热度，而是把当天最有信号量的模型、Agent、监管、基础设施和社区事件放在一起讲清楚。",
+  "sources": [
+    {
+      "source": "rss",
+      "category": "community",
+      "title": "\"OncoAgent: A Dual-Tier Multi-Agent Framework for Privacy-Preserving Oncology Clinical Decision Support\"",
+      "url": "https://huggingface.co/blog/lablab-ai-amd-developer-hackathon/oncoagent-official-paper",
+      "published_at": "2026-05-09",
+      "summary_cn": "\"OncoAgent: A Dual-Tier Multi-Agent Framework for Privacy-Preserving Oncology Clinical Decision Support\"",
+      "metrics": {
+        "summary_fallback": true,
+        "source_priority": 0.823
+      }
+    },
+    {
+      "source": "rss",
+      "category": "aggregator",
+      "title": "Meta's embrace of AI is making its employees miserable",
+      "url": "https://www.nytimes.com/2026/05/08/technology/meta-ai-employees-miserable.html",
+      "published_at": "2026-05-09",
+      "summary_cn": "<p>Article URL: <a href=\"https://www.nytimes.com/2026/05/08/technology/meta-ai-employees-miserable.html\">https://www.nytimes.com/2026/05/08/technology/meta-ai-employees-miserable.html</a></p>\n<p>Comments URL: <a href=\"https://news.ycombinator.com/item?id=48077126\">https://news.ycombinator.com/item?id=48077126</a></p>\n<p>Points: 422</p>\n<p># Comments: 484</p>",
+      "metrics": {
+        "source_priority": 0.69
+      }
+    },
+    {
+      "source": "rss",
+      "category": "aggregator",
+      "title": "All my clients wanted a carousel, now it's an AI chatbot",
+      "url": "https://adele.pages.casa/md/blog/all-my-clients-wanted-a-carousel-now-it-s-an-ai-chatbot.md",
+      "published_at": "2026-05-09",
+      "summary_cn": "<p>Article URL: <a href=\"https://adele.pages.casa/md/blog/all-my-clients-wanted-a-carousel-now-it-s-an-ai-chatbot.md\">https://adele.pages.casa/md/blog/all-my-clients-wanted-a-carousel-now-it-s-an-ai-chatbot.md</a></p>\n<p>Comments URL: <a href=\"https://news.ycombinator.com/item?id=48072720\">https://news.ycombinator.com/item?id=48072720</a></p>\n<p>Points: 184</p>\n<p># Comments: 76</p>",
+      "metrics": {
+        "source_priority": 0.69
+      }
+    },
+    {
+      "source": "rss",
+      "category": "aggregator",
+      "title": "People Hate AI Art",
+      "url": "https://mccue.dev/pages/5-8-26-ai-art",
+      "published_at": "2026-05-09",
+      "summary_cn": "<p>Article URL: <a href=\"https://mccue.dev/pages/5-8-26-ai-art\">https://mccue.dev/pages/5-8-26-ai-art</a></p>\n<p>Comments URL: <a href=\"https://news.ycombinator.com/item?id=48070548\">https://news.ycombinator.com/item?id=48070548</a></p>\n<p>Points: 148</p>\n<p># Comments: 170</p>",
+      "metrics": {
+        "source_priority": 0.69
+      }
+    },
+    {
+      "source": "rss",
+      "category": "newsletter",
+      "title": "[AINews] Anthropic growing 10x/year while everyone else is laying off >10% of their workforce",
+      "url": "https://www.latent.space/p/ainews-anthropic-growing-10xyear",
+      "published_at": "2026-05-09",
+      "summary_cn": "A quiet day lets us reflect on an interesting dichotomy in the economy.",
+      "metrics": {
+        "source_priority": 0.69
+      }
+    },
+    {
+      "source": "rss",
+      "category": "media",
+      "title": "So you’ve heard these AI terms and nodded along; let’s fix that",
+      "url": "https://techcrunch.com/2026/05/09/artificial-intelligence-definition-glossary-hallucinations-guide-to-common-ai-terms/",
+      "published_at": "2026-05-09",
+      "summary_cn": "The rise of AI has brought an avalanche of new terms and slang. Here is a glossary with definitions of some of the most important words and phrases you might encounter.",
+      "metrics": {
+        "source_priority": 0.69
+      }
+    }
+  ],
+  "segments_cn": [
+    {
+      "order": 1,
+      "purpose": "hook",
+      "text": "另一家员工集体痛苦到上纽约时报！",
+      "overlay": "material_id=mat_2238e778a086; kind=web_screenshot; title=nytimes.com; source_url=https://www.nytimes.com/2026/05/08/technology/meta-ai-employees-miserable.html; local_path=data/cache/screenshots/de0c9a4df94e7512.png; query=nytimes.com",
+      "duration": 3.6,
+      "search_terms_en": []
+    },
+    {
+      "order": 2,
+      "purpose": "setup",
+      "text": "Anthropic正在以每年10倍的速度增长",
+      "overlay": "material_id=mat_0262df0a4bc8; kind=web_screenshot; title=[AINews] Anthropic growing 10x/year while everyone else is laying off >10% of th; source_url=https://www.latent.space/p/ainews-anthropic-growing-10xyear; local_path=data/cache/screenshots/77dd036b336a18c4.png; query=[AINews] Anthropic growing 10x/year while everyone else is laying off >10% of th",
+      "duration": 3.5280045351473923,
+      "search_terms_en": []
+    },
+    {
+      "order": 3,
+      "purpose": "evidence",
+      "text": "Meta的AI转型让员工痛苦到上了纽约时报——算力分配打架、内部工具三天两头",
+      "overlay": "material_id=mat_dd3d89c537c1; kind=web_screenshot; title=Meta's embrace of AI is making its employees miserable | Hacker News; source_url=https://news.ycombinator.com/item?id=48077126; local_path=data/cache/screenshots/ea00ed7164aec0a1.png; query=Meta's embrace of AI is making its employees miserable | Hacker News",
+      "duration": 7.128004535147392,
+      "search_terms_en": []
+    },
+    {
+      "order": 4,
+      "purpose": "main_info",
+      "text": "先看这条真实来源：OncoAgent——又一个学术圈套壳论文",
+      "overlay": "material_id=mat_a156f370b5ec; kind=web_screenshot; title=\"OncoAgent: A Dual-Tier Multi-Agent Framework for Privacy-Preserving Oncology Cl; source_url=https://huggingface.co/blog/lablab-ai-amd-developer-hackathon/oncoagent-official-paper; local_path=data/cache/screenshots/4a66ef6ae6a1b2d3.png; query=\"OncoAgent: A Dual-Tier Multi-Agent Framework for Privacy-Preserving Oncology Cl",
+      "duration": 5.448004535147392,
+      "search_terms_en": []
+    },
+    {
+      "order": 5,
+      "purpose": "evidence",
+      "text": "开发者生态也在变。一位叫Adële的开发者说：所有客户原本要轮播图",
+      "overlay": "material_id=mat_3c725355dd02; kind=web_screenshot; title=All my clients wanted a carousel, now it's an AI chatbot! | Adële's blog; source_url=https://adele.pages.casa/md/blog/all-my-clients-wanted-a-carousel-now-it-s-an-ai-chatbot.md; local_path=data/cache/screenshots/05e2bb91bda8a1ab.png; query=All my clients wanted a carousel, now it's an AI chatbot! | Adële's blog",
+      "duration": 6.696009070294784,
+      "search_terms_en": []
+    },
+    {
+      "order": 6,
+      "purpose": "counter",
+      "text": "有人会说：Meta短期痛苦是长期竞争力的代价——但别忘了",
+      "overlay": "material_id=mat_04ba56a4de1d; kind=web_screenshot; title=People Hate AI Art; source_url=https://mccue.dev/pages/5-8-26-ai-art; local_path=data/cache/screenshots/0418b324e16d7534.png; query=People Hate AI Art",
+      "duration": 5.976009070294785,
+      "search_terms_en": []
+    },
+    {
+      "order": 7,
+      "purpose": "opinion",
+      "text": "但今天真正的信号是：AI行业从‘谁能做出最强模型’进入了‘谁能把模型塞进业务里赚钱’——",
+      "overlay": "material_id=research_pack.animation_data.1; kind=animation_data; title=AI 行业冰火两重天; query=AI 行业冰火两重天",
+      "duration": 8.11201814058957,
+      "search_terms_en": []
+    },
+    {
+      "order": 8,
+      "purpose": "utility",
+      "text": "对你来说，这意味着：别只看模型跑",
+      "overlay": "material_id=mat_119929cfebfb; kind=web_screenshot; title=So you've heard these AI terms and nodded along; let's fix that | TechCrunch; source_url=https://techcrunch.com/2026/05/09/artificial-intelligence-definition-glossary-hallucinations-guide-to-common-ai-terms/; local_path=data/cache/screenshots/f09c2bde499d66e5.png; query=So you've heard these AI terms and nodded along; let's fix that | TechCrunch",
+      "duration": 3.8160090702947844,
+      "search_terms_en": []
+    }
+  ],
+  "short_video_maker_scenes_en": [
+    {
+      "text": "另一家员工集体痛苦到上纽约时报！",
+      "searchTerms": []
+    },
+    {
+      "text": "Anthropic正在以每年10倍的速度增长",
+      "searchTerms": []
+    },
+    {
+      "text": "Meta的AI转型让员工痛苦到上了纽约时报——算力分配打架、内部工具三天两头",
+      "searchTerms": []
+    },
+    {
+      "text": "先看这条真实来源：OncoAgent——又一个学术圈套壳论文",
+      "searchTerms": []
+    },
+    {
+      "text": "开发者生态也在变。一位叫Adële的开发者说：所有客户原本要轮播图",
+      "searchTerms": []
+    }
+  ]
+}
