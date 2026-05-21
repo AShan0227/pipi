@@ -7,12 +7,22 @@ from pathlib import Path
 from typing import Any
 
 from agents._helpers import call_llm_json, load_prompt, render_brand_block
+from core.language import language_instruction
 from core.quality_guards import shorten_hook_text
 from core.material_contract import material_contract
 from core.state import PipiState
 
 
-_VAGUE_HOOKS = {"你猜怎么着", "你猜怎么着！", "今天AI圈炸了", "AI圈炸了", "信息量炸了"}
+_VAGUE_HOOKS = {
+    "你猜怎么着",
+    "你猜怎么着！",
+    "今天AI圈炸了",
+    "AI圈炸了",
+    "信息量炸了",
+    "三条AI新闻，一个信号！",
+    "三条AI新闻一个信号",
+    "别被标题骗了！",
+}
 
 
 def _text_from_row(row: Any) -> str:
@@ -159,6 +169,7 @@ def run(state: PipiState) -> PipiState:
 
 ## 输出要求
 目标时长: {state.target_length_seconds}s
+{language_instruction(state)}
 请输出严格 JSON。
 要求：事实段只能写“可写素材单元”能支撑的内容；如果某个热点没有素材，不要写进字幕，改成已有素材能承接的表达。
 """

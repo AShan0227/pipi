@@ -12,7 +12,15 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
-from core.state import MaterialAsset, PipiState, Script, Segment
+from core.footage_policy import (
+    action_units_from_metadata,
+    normalize_material_role,
+    normalize_source_audio_policy,
+    preferred_action_unit,
+    role_for_asset_kind,
+    source_audio_policy_for_role,
+)
+from core.state import ClaimLineage, MaterialAsset, PipiState, Script, Segment
 from core.visual_spec import sanitize_public_text
 
 
@@ -33,10 +41,27 @@ def _clean(text: object, limit: int = 160) -> str:
 
 def _drop_generic_material_note(text: object) -> str:
     cleaned = _clean(text, 180)
+    lowered = cleaned.lower()
+    if any(
+        marker in lowered
+        for marker in (
+            "video_query",
+            "source video",
+            "页面不做正文抓取",
+            "交给 video",
+            "二次补抓",
+            "导演重排",
+            "转场补位",
+            "正文太短",
+            "保留为截图候选",
+        )
+    ):
+        return ""
     if cleaned in {
         "来源页面可截图展示",
         "来源核验",
         "背景补充",
+        "视频来源页可作为画面线索，优先下载或截图后使用",
     }:
         return ""
     return cleaned
@@ -82,6 +107,29 @@ def _url_key(url: str | None) -> str:
     return raw.split("#", 1)[0].rstrip("/")
 
 
+def _host_for_url(url: str | None) -> str:
+    raw = re.sub(r"^https?://", "", str(url or "").strip().lower()).split("/", 1)[0]
+    return raw.removeprefix("www.")
+
+
+def _is_generic_source_title(title: str | None, url: str | None) -> bool:
+    cleaned = _clean(title, 120).lower()
+    if not cleaned:
+        return True
+    host = _host_for_url(url)
+    generic = {
+        "youtube.com",
+        "www.youtube.com",
+        "youtu.be",
+        "x.com",
+        "twitter.com",
+        "github.com",
+        "news.ycombinator.com",
+        "upload.wikimedia.org",
+    }
+    return cleaned in generic or bool(host and cleaned in {host, f"www.{host}"})
+
+
 def _article_lookup(state: PipiState) -> dict[str, MaterialAsset]:
     lookup: dict[str, MaterialAsset] = {}
     if not state.material_pack:
@@ -101,6 +149,9 @@ def _unit_from_asset(asset: MaterialAsset, *, articles_by_url: dict[str, Materia
     visual_style = ""
     ready = False
     evidence_level = "source"
+    meta = asset.metadata or {}
+    if asset.kind in {"semantic_clip", "video_clip"} and not (meta.get("start_seconds") is not None and meta.get("end_seconds") is not None):
+        return None
     if asset.kind in {"semantic_clip", "video_clip", "open_video", "stock_video"} and asset.status == "ready" and _asset_exists(asset):
         visual_style = "broll"
         ready = True
@@ -120,9 +171,10 @@ def _unit_from_asset(asset: MaterialAsset, *, articles_by_url: dict[str, Materia
     if not visual_style or not ready:
         return None
 
-    meta = asset.metadata or {}
     linked_article = _article_for_asset(asset, articles_by_url or {})
     linked_title = linked_article.title if linked_article else ""
+    if linked_title and _is_generic_source_title(linked_title, asset.source_url):
+        linked_title = ""
     linked_summary = _drop_generic_material_note(linked_article.description or linked_article.purpose) if linked_article else ""
     asset_description = _drop_generic_material_note(asset.description)
     candidate_titles = " ".join(
@@ -130,10 +182,22 @@ def _unit_from_asset(asset: MaterialAsset, *, articles_by_url: dict[str, Materia
         for row in (meta.get("candidates") if isinstance(meta.get("candidates"), list) else [])
         if isinstance(row, dict)
     )
+    material_role = normalize_material_role(
+        meta.get("material_role"),
+        default=role_for_asset_kind(asset.kind, purpose=meta.get("segment_purpose") or asset.purpose),
+    )
+    source_audio_policy = normalize_source_audio_policy(
+        meta.get("source_audio_policy") or meta.get("audio_policy"),
+        default=source_audio_policy_for_role(material_role),
+    )
+    action_units = action_units_from_metadata(meta)
+    preferred_unit = preferred_action_unit(meta)
+    asset_title = "" if _is_generic_source_title(asset.title, asset.source_url) else asset.title
+    preferred_title = linked_title or asset_title or asset.purpose or asset_description or meta.get("query") or asset.source_url
     text = _clean(" ".join([
         linked_title,
         linked_summary,
-        asset.title,
+        asset_title,
         asset_description,
         asset.purpose,
         asset.source_url,
@@ -141,7 +205,7 @@ def _unit_from_asset(asset: MaterialAsset, *, articles_by_url: dict[str, Materia
         str(meta.get("media_query") or ""),
         candidate_titles,
     ]), 420)
-    title = _clean(linked_title or asset.title or asset.purpose or meta.get("query") or asset.source_url, 80)
+    title = _clean(preferred_title, 80)
     summary = _clean(linked_summary or asset_description or asset.purpose or title, 140)
     return {
         "material_id": asset.asset_id,
@@ -156,6 +220,17 @@ def _unit_from_asset(asset: MaterialAsset, *, articles_by_url: dict[str, Materia
         "support_text": text,
         "ready_visual": True,
         "evidence_level": evidence_level,
+        "material_role": material_role,
+        "source_audio_policy": source_audio_policy,
+        "action_units": action_units,
+        "action_unit_id": str((preferred_unit or {}).get("unit_id") or ""),
+        "clip_key": str(meta.get("clip_key") or ""),
+        "parent_key": str(meta.get("parent_asset_id") or asset.source_url or asset.local_path or asset.asset_id),
+        "start_seconds": meta.get("start_seconds"),
+        "end_seconds": meta.get("end_seconds"),
+        "source_scene_key": str(meta.get("source_scene_key") or ""),
+        "source_scene_index": meta.get("source_scene_index"),
+        "scene_detector": str(meta.get("scene_detector") or ""),
     }
 
 
@@ -173,6 +248,7 @@ def material_evidence_units(state: PipiState, *, limit: int = 14) -> list[dict[s
                 str(unit.get("kind") or ""),
                 str(unit.get("source_url") or "").lower(),
                 str(unit.get("title") or "").lower(),
+                str(unit.get("clip_key") or unit.get("source_scene_key") or ""),
             )
             if key in seen:
                 continue
@@ -266,8 +342,59 @@ def _unit_prompt(unit: dict[str, Any]) -> str:
         f"source_url={unit.get('source_url')}",
         f"local_path={unit.get('local_path')}",
         f"query={unit.get('query')}",
+        f"clip_key={unit.get('clip_key')}",
+        f"parent_key={unit.get('parent_key')}",
+        f"start_seconds={unit.get('start_seconds')}",
+        f"end_seconds={unit.get('end_seconds')}",
+        f"source_scene_key={unit.get('source_scene_key')}",
+        f"source_scene_index={unit.get('source_scene_index')}",
+        f"scene_detector={unit.get('scene_detector')}",
+        f"material_role={unit.get('material_role')}",
+        f"source_audio_policy={unit.get('source_audio_policy')}",
+        f"action_unit_id={unit.get('action_unit_id')}",
     ]
-    return "; ".join(part for part in parts if part and not part.endswith("="))
+    return "; ".join(
+        part for part in parts
+        if part
+        and not part.endswith("=")
+        and not part.endswith("=None")
+    )
+
+
+def _lineage_for_segment(
+    segment: Segment,
+    unit: dict[str, Any] | None,
+    *,
+    score: float = 0.0,
+    support_level: str | None = None,
+    notes: str = "",
+) -> ClaimLineage:
+    material_id = str((unit or {}).get("material_id") or "")
+    source_url = str((unit or {}).get("source_url") or "")
+    source_title = str((unit or {}).get("title") or "")
+    level = support_level or str((unit or {}).get("evidence_level") or "")
+    if level not in {"source", "ambient", "commentary", "unsupported"}:
+        level = "source" if source_url else "unsupported"
+    return ClaimLineage(
+        segment_id=segment.seg_id,
+        order=segment.order,
+        purpose=segment.purpose,
+        text=segment.text,
+        evidence_ids=[material_id] if material_id else [],
+        material_ids=[material_id] if material_id else [],
+        source_urls=[source_url] if source_url else [],
+        source_titles=[source_title] if source_title else [],
+        support_level=level,  # type: ignore[arg-type]
+        coverage_score=round(max(0.0, min(1.0, score)), 4),
+        notes=notes,
+    )
+
+
+def _attach_lineage(segment: Segment, lineage: ClaimLineage) -> None:
+    segment.claim_lineage = lineage
+    segment.evidence_ids = list(dict.fromkeys(lineage.evidence_ids))
+    segment.material_ids = list(dict.fromkeys(lineage.material_ids))
+    segment.source_urls = list(dict.fromkeys(lineage.source_urls))
 
 
 def _rewrite_segment_text(segment: Segment, unit: dict[str, Any]) -> str:
@@ -290,6 +417,17 @@ def bind_script_to_material(script: Script, state: PipiState) -> tuple[Script, d
     contract = material_contract(state)
     units = list(contract["units"])
     if not units:
+        for seg in script.segments:
+            if _needs_material(seg):
+                _attach_lineage(
+                    seg,
+                    _lineage_for_segment(
+                        seg,
+                        None,
+                        support_level="unsupported",
+                        notes="No material evidence units were available.",
+                    ),
+                )
         return script, {
             "mode": "material_backed_script",
             "unit_count": 0,
@@ -337,6 +475,15 @@ def bind_script_to_material(script: Script, state: PipiState) -> tuple[Script, d
         best_score = scored[0][0] if scored else 0.0
         if not chosen:
             unbound.append(segment.seg_id)
+            _attach_lineage(
+                segment,
+                _lineage_for_segment(
+                    segment,
+                    None,
+                    support_level="unsupported",
+                    notes="No eligible material met the support threshold.",
+                ),
+            )
             continue
         material_id = str(chosen.get("material_id") or "")
         min_score = 0.10 if needs_source else 0.06
@@ -347,6 +494,15 @@ def bind_script_to_material(script: Script, state: PipiState) -> tuple[Script, d
                 rewritten += 1
         segment.visual_style = str(chosen.get("visual_style") or segment.visual_style)
         segment.visual_hint = _unit_prompt(chosen)
+        _attach_lineage(
+            segment,
+            _lineage_for_segment(
+                segment,
+                chosen,
+                score=best_score,
+                notes="Bound by material_contract.bind_script_to_material.",
+            ),
+        )
         used[material_id] += 1
         bound += 1
 

@@ -31,7 +31,7 @@ apis/           → 外部 API 适配（Claude LLM / HappyHorse/Kling/Vidu/Hailu
 expression/     → voice (单/双/克隆) + visual (code-as-video / AI 生成 / B-roll / clip 搜 / 反应)
    ↓
 audio/          → BGM 库 + 节拍卡点 + SFX 综艺音效 + 混音 LUFS 平衡
-rendering/      → 时间线拼接 + AutoFlip 横转竖 + WhisperX 字幕 + ASS 烫字
+rendering/      → 时间线拼接 + AutoFlip 横转竖 + subtitle_segmenter + ASS 烫字
    ↓
 quality/        → 节奏分析 / 钩子强度 / A/B 变体 / 一致性
 publishing/     → 抖音 (social-auto-upload) / B 站 / 小红书 / 视频号
@@ -78,6 +78,13 @@ python cli.py run --brief "今天讲 HappyHorse 干掉 Seedance"
 python cli.py serve --port 8000
 ```
 
+字幕默认使用 `faster-whisper small`。需要更重的字幕精修模式时再装可选依赖：
+
+```bash
+pip install -e ".[subtitle-refine]"
+# 然后在 config/studio.yaml 里把 output.subtitles.alignment_backend 改成 stable_ts 或 whisperx
+```
+
 ## 🧠 KB 知识库
 
 后台 daemon 持续抓取 + 抽取（人/公司/产品/事件/关系）+ 每天早 8 点出 briefing：
@@ -87,6 +94,7 @@ pipi kb stats                  # 查看 KB 大小
 pipi kb run                    # 手动跑一轮
 pipi kb brief                  # 强制重建今日 briefing
 pipi kb search "OpenAI"        # FTS5 搜历史 items
+python cli.py product-kb        # 把工程化研究 ledger 导入成 ProductAction / ProductExperiment
 
 bash scripts/launchd/install.sh install     # 安装 daemon
 bash scripts/launchd/install.sh status
@@ -188,7 +196,7 @@ python cli.py run --brief "0509 AI 大事"
 | **yt-dlp** | YouTube/B站/X 视频片段抓取 |
 | **PySceneDetect** | 镜头切分（待 clip_search 完整版接入）|
 | **AutoFlip** | 横转竖（rendering/reframe.py）|
-| **WhisperX** | 字幕生成（subtitle.py 的 hook，先用 segment 时间）|
+| **faster-whisper / stable-ts / WhisperX** | 字幕词级时间戳、静音边界打磨、强制对齐 |
 | **Remotion** | 程式化卡片（Phase 2 嵌入）|
 | **social-auto-upload** | 抖音发布 |
 | **edge-tts** | 默认配音引擎（免费）|
@@ -243,7 +251,8 @@ config/studio.yaml ────────────────────�
 - [x] 评论预测 + 埋点系统
 - [x] 单人/双人配音（edge-tts）
 - [x] code-as-video / B-roll / 反应 / clip-search 视觉
-- [x] 字幕 ASS 综艺级
+- [x] 字幕 ASS 综艺级 + subtitle_segmenter 字幕导演
+- [x] faster-whisper 默认词级时间戳
 - [x] BGM 混音 + LUFS 平衡
 - [x] 抖音发布占位
 
@@ -252,7 +261,7 @@ config/studio.yaml ────────────────────�
 - [ ] HappyHorse / Kling / Vidu API 实测接入
 - [ ] PersonaPlex 双人 full-duplex
 - [ ] IndexTTS-2 / GPT-SoVITS 用户声音克隆
-- [ ] WhisperX 词级字幕（替代 segment 切分）
+- [x] stable-ts / WhisperX 可选字幕精修后端
 - [ ] Remotion 真正接入
 - [ ] Next.js Web 前端（agent 推理流可视化 + 时间线编辑器）
 - [ ] CLIP 视频片段语义搜索

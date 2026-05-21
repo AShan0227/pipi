@@ -13,7 +13,15 @@ from core.quality_guards import shorten_hook_text
 from core.state import PipiState
 
 
-_VAGUE_HOOKS = {"你猜怎么着", "你猜怎么着！", "AI圈炸了", "今天AI圈炸了", "信息量炸了"}
+_VAGUE_HOOKS = {
+    "你猜怎么着",
+    "你猜怎么着！",
+    "AI圈炸了",
+    "今天AI圈炸了",
+    "信息量炸了",
+    "三条AI新闻一个信号",
+    "别被标题骗了",
+}
 
 
 def _clean(text: object, limit: int = 120) -> str:
@@ -88,7 +96,8 @@ def _fact_rows(state: PipiState) -> list[dict[str, str]]:
 
 def _good_hook(text: str) -> bool:
     cleaned = text.strip(" ！!？?。")
-    if not cleaned or cleaned in _VAGUE_HOOKS:
+    normalized = re.sub(r"[\s，。！？!?;；:：、]+", "", cleaned)
+    if not cleaned or cleaned in _VAGUE_HOOKS or normalized in _VAGUE_HOOKS:
         return False
     if re.fullmatch(r"\d{4}", cleaned):
         return False
@@ -102,11 +111,16 @@ def _hook_from_state(state: PipiState) -> str:
         if _good_hook(hook):
             return hook
     core = _clean(plan.get("core_conflict"), 80)
+    if "落地" in core and ("可信" in core or "信任" in core):
+        return "AI落地开始拼信任！"
     if "落地" in core:
-        return "三条AI新闻，一个信号！"
+        return "AI开始抢现实订单！"
     if "可信" in core or "安全" in core:
         return "AI真正变难的是信任！"
-    return "今天AI真正变的是落地！"
+    signal_hook = shorten_hook_text(core)
+    if _good_hook(signal_hook):
+        return signal_hook
+    return "别被标题骗了！"
 
 
 def _speaker_for(order: int, state: PipiState) -> str:

@@ -5,7 +5,9 @@ import pysubs2
 from core.state import PipiState, Script, Segment, Shot, Speaker, Storyboard, VoiceClip
 from rendering import subtitle
 from rendering.subtitle import (
+    _alignment_language_for_clip,
     _chunk_caption_text,
+    _script_caption_events_from_word_timings,
     _visible_len,
     _word_caption_events,
     build_ass_from_state,
@@ -77,7 +79,7 @@ def test_ass_uses_voice_timeline_and_safe_mid_low_position(tmp_path: Path):
     assert subs.info["WrapStyle"] == "2"
     assert "default" not in subs.styles
     assert subs.styles["Default"].alignment == 5
-    assert subs.styles["Default"].fontsize >= 90
+    assert subs.styles["Default"].fontsize >= 84
     assert subs.styles["Default"].marginl >= 90
     assert subs.styles["Default"].marginr >= 90
     assert subs.events
@@ -90,6 +92,16 @@ def test_ass_uses_voice_timeline_and_safe_mid_low_position(tmp_path: Path):
     )
     assert max_gap_ms <= 80
     assert subs.events[-1].end == 7080
+
+
+def test_alignment_language_follows_voice_clip_language():
+    zh = VoiceClip(segment_id="s1", speaker=Speaker.NARRATOR, text="中文", audio_path="/tmp/a.wav", duration=1, tts_language="zh")
+    en = VoiceClip(segment_id="s2", speaker=Speaker.NARRATOR, text="English", audio_path="/tmp/b.wav", duration=1, tts_language="en")
+    mixed = VoiceClip(segment_id="s3", speaker=Speaker.NARRATOR, text="OpenAI 发布", audio_path="/tmp/c.wav", duration=1, tts_language="mixed")
+
+    assert _alignment_language_for_clip(zh, "auto_mixed") == "zh"
+    assert _alignment_language_for_clip(en, "auto_mixed") == "en"
+    assert _alignment_language_for_clip(mixed, "auto_mixed") is None
 
 
 def test_ass_keeps_caption_styles_same_size_and_position(tmp_path: Path):
@@ -252,6 +264,175 @@ def test_caption_chunker_splits_run_together_english_titles():
     assert any("Anthropic" in chunk for chunk in chunks)
 
 
+def test_caption_chunker_keeps_repaired_source_titles_readable():
+    chunks = _chunk_caption_text(
+        "但这条来源也提醒我们：GPT 5.5 Arrives，DeepSeek V4 Drops，and the Compute War Intensifies",
+        max_len=14,
+    )
+
+    assert not any("GPT5.5Arrives" in chunk for chunk in chunks)
+    assert any("GPT 5.5 Arrives" in chunk for chunk in chunks)
+    assert any("DeepSeek V4 Drops" in chunk for chunk in chunks)
+
+
+def test_caption_chunker_splits_long_protected_english_phrase():
+    chunks = _chunk_caption_text("看 Claude Code on your Phone 这个来源", max_len=11)
+
+    assert all(_visible_len(chunk) <= 13 for chunk in chunks)
+    assert any("Claude Code" in chunk or "Claude" in chunk for chunk in chunks)
+    assert not any("Claude Code on your Phone" == chunk for chunk in chunks)
+    assert all(not chunk.endswith(("Anthr", "Comput")) for chunk in chunks)
+
+
+def test_caption_chunker_does_not_split_common_chinese_terms():
+    chunks = _chunk_caption_text("注意，不是说模型能力一年强10倍", max_len=14)
+
+    assert not any(chunk.endswith("模型能") for chunk in chunks)
+    assert not any(chunk.startswith("力") for chunk in chunks)
+    assert any("模型能力" in chunk for chunk in chunks)
+
+
+def test_caption_chunker_keeps_short_video_sense_groups_readable():
+    chunks = _chunk_caption_text(
+        "AI真不是一个模型发布会，而是一次产品入口迁移。",
+        max_len=10,
+    )
+
+    assert "AI真不是一" not in chunks
+    assert "个模型发布会" not in chunks
+    assert "一个模型发布会" in chunks
+    assert any(chunk.startswith("而是一次产品入口") for chunk in chunks)
+
+
+def test_caption_chunker_repairs_mixed_brand_and_particle_boundaries():
+    chunks = _chunk_caption_text(
+        "OpenAI和Google都在抢开发者入口，但Claude Code的故事更像基础设施。",
+        max_len=10,
+    )
+
+    assert not any(chunk == "OpenAI" for chunk in chunks)
+    assert not any(chunk.startswith(("和", "的")) for chunk in chunks)
+    assert any("OpenAI和Google" in chunk for chunk in chunks)
+    assert any("Claude Code的故事" in chunk for chunk in chunks)
+
+
+def test_caption_chunker_keeps_shinning_style_academic_terms_together():
+    chunks = _chunk_caption_text(
+        "如果原文格式很复杂，翻译后也要尽量保留版式。PPT制作工具不是生成图片，而是生成能继续编辑的文档。",
+        max_len=10,
+    )
+
+    assert not any(chunk.endswith("尽") or chunk.startswith("量") for chunk in chunks)
+    assert any("尽量保留版式" in chunk for chunk in chunks)
+    assert not any(chunk.endswith("能") or chunk.startswith("继续") for chunk in chunks)
+    assert any("继续编辑" in chunk for chunk in chunks)
+    assert all(_visible_len(chunk) <= 12 for chunk in chunks)
+
+
+def test_caption_chunker_keeps_verb_zai_complements_together():
+    chunks = _chunk_caption_text(
+        "所以问题来了，为什么反复调用之后，字幕还是会断在奇怪的位置。",
+        max_len=10,
+    )
+
+    assert "字幕还是会断" not in chunks
+    assert "在奇怪的位置" not in chunks
+    assert any("断在奇怪的位置" in chunk for chunk in chunks)
+
+
+def test_caption_chunker_keeps_visual_position_phrases_together():
+    cases = [
+        "这段字幕会卡在画面边缘，看起来很不舒服。",
+        "字幕应该放在视频外一点，不要挡住主体画面。",
+    ]
+
+    for text in cases:
+        chunks = _chunk_caption_text(text, max_len=10)
+        assert not any(chunk.endswith(("卡", "放")) for chunk in chunks)
+        assert not any(chunk.startswith("在") for chunk in chunks)
+
+
+def test_caption_chunker_repairs_contrast_marker_after_boundary_repair():
+    chunks = _chunk_caption_text(
+        "医疗AI团队这次不是简单更新，而是把口播做成完整段落。",
+        max_len=10,
+    )
+
+    assert not any("简单更新而是" in chunk for chunk in chunks)
+    assert any(chunk.startswith("而是") for chunk in chunks)
+    assert any("做成完整段落" in chunk for chunk in chunks)
+
+
+def test_caption_chunker_keeps_result_complements_with_objects():
+    chunks = _chunk_caption_text(
+        "Perplexity把搜索写成答案引擎，Google会被卡到广告模式里。",
+        max_len=10,
+    )
+
+    assert not any(chunk == "Google" for chunk in chunks)
+    assert not any(chunk.startswith("被") for chunk in chunks)
+    assert any("写成答案引擎" in chunk for chunk in chunks)
+    assert any("卡到广告模式里" in chunk for chunk in chunks)
+
+
+def test_caption_chunker_avoids_weak_connector_line_starts():
+    chunks = _chunk_caption_text(
+        "这句如果被断成把AI和做成基础设施，就会很别扭。",
+        max_len=10,
+    )
+
+    assert not any(chunk.startswith("和") for chunk in chunks)
+    assert any(chunk.endswith("和") for chunk in chunks)
+    assert any("做成基础设施" in chunk for chunk in chunks)
+
+
+def test_caption_chunker_handles_danshi_as_content_not_connector():
+    chunks = _chunk_caption_text(
+        "你把停顿放到但是前面，会比放到但是后面自然。",
+        max_len=10,
+    )
+
+    assert any("但是前面" in chunk for chunk in chunks)
+    assert any("但是后面" in chunk for chunk in chunks)
+    assert not any(chunk.endswith("放到") for chunk in chunks)
+
+
+def test_caption_chunker_keeps_money_latency_and_business_units_together():
+    chunks = _chunk_caption_text(
+        "这家公司ARR到了2.4亿美元，但净留存率只有98%。SpaceX签了50亿美元大单，Anthropic的云成本也会跟着涨。",
+        max_len=10,
+    )
+
+    assert any("2.4亿美元" in chunk for chunk in chunks)
+    assert any("50亿美元" in chunk for chunk in chunks)
+    assert not any(chunk == "亿美元" or chunk.startswith("亿美元") for chunk in chunks)
+    assert any("云成本" in chunk for chunk in chunks)
+
+
+def test_caption_chunker_repairs_common_chinese_word_boundaries_from_audit():
+    chunks = _chunk_caption_text(
+        "画面里已经有文字，字幕就不要再写成第二层标题。这个反派不是坏，而是被困在自己的执念里。",
+        max_len=10,
+    )
+
+    assert not any(chunk.endswith("文") or chunk.startswith("字") for chunk in chunks)
+    assert any("文字" in chunk for chunk in chunks)
+    assert not any(chunk.endswith("自") or chunk.startswith("己") for chunk in chunks)
+    assert any("自己的" in chunk for chunk in chunks)
+
+
+def test_caption_chunker_repairs_common_word_boundaries_in_tight_screenshot_mode():
+    chunks = _chunk_caption_text(
+        "真正的信号是：模型发布开始从炫智商，转向算成本",
+        max_len=9,
+    )
+
+    assert "模型发布开" not in chunks
+    assert "始从炫智商" not in chunks
+    assert any("开始" in chunk for chunk in chunks)
+    assert any("转向" in chunk for chunk in chunks)
+
+
 def test_word_caption_events_keep_english_word_spaces():
     words = [
         {"word": "Anthropic", "start": 0.0, "end": 0.22},
@@ -334,3 +515,196 @@ def test_ass_uses_word_timestamps_when_enabled(tmp_path: Path, monkeypatch):
     assert subs.events[1].start == 1350
     assert subs.events[1].plaintext == "GPT-5.5-Cyber"
     assert state.decisions[-1].chosen["word_timestamp_segments"] == 1
+
+
+def test_ass_reuses_cached_voice_word_timestamps(tmp_path: Path, monkeypatch):
+    seg = Segment(
+        seg_id="seg_1",
+        order=1,
+        purpose="detail",
+        text="OpenAI真正卖的是工作流入口",
+        speaker=Speaker.NARRATOR,
+    )
+    cached_words = [
+        {"word": "OpenAI", "start": 0.08, "end": 0.32},
+        {"word": "真正", "start": 0.33, "end": 0.58},
+        {"word": "卖的", "start": 0.59, "end": 0.82},
+        {"word": "是", "start": 0.83, "end": 0.96},
+        {"word": "工作流入口", "start": 1.10, "end": 1.72},
+    ]
+    state = PipiState(
+        config={"output": {"subtitles": {"word_timestamps": True, "max_chars": 10, "pause_ms": 300}}},
+        final_script=Script(topic_id="topic", title="title", hook="hook", segments=[seg], outro=""),
+        storyboard=Storyboard(
+            script_id="script",
+            shots=[Shot(segment_id=seg.seg_id, order=1, duration=2.0, visual_engine="broll")],
+        ),
+        voice_clips=[
+            VoiceClip(
+                segment_id=seg.seg_id,
+                speaker=Speaker.NARRATOR,
+                text=seg.text,
+                audio_path="/tmp/a.wav",
+                duration=2.0,
+                word_timestamps=cached_words,
+            ),
+        ],
+    )
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("cached word timestamps should avoid whisper")
+
+    monkeypatch.setattr(subtitle, "_word_timestamps_whisper", fail_if_called)
+    ass_path = build_ass_from_state(state, tmp_path / "cached.ass")
+    subs = pysubs2.load(str(ass_path))
+
+    assert subs.events
+    assert state.decisions[-1].chosen["cached_word_timestamp_segments"] == 1
+    assert state.voice_clips[0].word_timestamps == cached_words
+
+
+def test_script_caption_timing_rebalances_implausibly_short_windows():
+    events = _script_caption_events_from_word_timings(
+        "注意，这不是公开审计财报。它更像一个标题级信号。",
+        [
+            (0, 520, "注意"),
+            (700, 3400, "它更像一个标题级信号"),
+        ],
+        segment_start_ms=0,
+        segment_duration_ms=4200,
+        max_len=14,
+        min_event_ms=520,
+    )
+
+    assert events
+    first = events[0]
+    assert first[2] == "注意这不是公开审计财报"
+    assert first[1] - first[0] > 900
+
+
+def test_script_caption_timing_repairs_word_boundary_after_word_timestamps():
+    events = _script_caption_events_from_word_timings(
+        "走审批每一步都在反复调用模型",
+        [
+            (0, 700, "走审批"),
+            (700, 1420, "每一步"),
+            (1420, 1980, "都在反"),
+            (1980, 2500, "复调用模型"),
+        ],
+        segment_start_ms=0,
+        segment_duration_ms=2600,
+        max_len=10,
+        min_event_ms=520,
+    )
+
+    texts = [event[2] for event in events]
+    assert "复调用模型" not in texts
+    assert any("反复调用模型" in text for text in texts)
+
+
+def test_caption_chunker_keeps_short_lead_in_with_not_phrase():
+    chunks = _chunk_caption_text("注意这不是说每家公司都能省出同样的钱", max_len=10)
+
+    assert "注意这" not in chunks
+    assert "不是说每家公司都能" not in chunks
+    assert any(chunk.startswith("注意这不是说") for chunk in chunks)
+
+
+def test_caption_chunker_splits_contrast_marker_without_breaking_press_event():
+    chunks = _chunk_caption_text(
+        "下一轮赢家，可能，不是最会开发布会的那家，而是最会把AI做成基础设施的那家",
+        max_len=10,
+    )
+
+    assert "会的那家而是最会把AI" not in chunks
+    assert any("发布会" in chunk for chunk in chunks)
+    assert any(chunk.startswith("而是") for chunk in chunks)
+
+
+def test_caption_chunker_respects_chinese_sense_groups():
+    chunks = _chunk_caption_text("我们提出了一种基于注意力机制的方法", max_len=10)
+
+    assert chunks == ["我们提出了一种", "基于注意力机制的方法"]
+    assert not any(chunk.endswith("基于") for chunk in chunks)
+    assert not any(chunk.startswith("注意力") for chunk in chunks)
+
+
+def test_caption_chunker_prefers_condition_clause_boundary():
+    chunks = _chunk_caption_text("如果训练数据不足模型就容易过拟合", max_len=10)
+
+    assert chunks == ["如果训练数据不足", "模型就容易过拟合"]
+    assert not any(chunk.endswith("训练数据") for chunk in chunks)
+    assert not any(chunk.startswith("不足") for chunk in chunks)
+
+
+def test_caption_chunker_repairs_pressure_test_bad_boundaries():
+    chunks = _chunk_caption_text(
+        "所以问题来了，企业客户为什么会把37,671次对比交给产品入口，而不是只讲模型参数。",
+        max_len=10,
+    )
+
+    assert not any(chunk.endswith("为什") or chunk.startswith("么") for chunk in chunks)
+    assert not any(chunk in {"37", "671次"} for chunk in chunks)
+    assert any("为什么" in chunk for chunk in chunks)
+    assert any("37671次" in chunk or "37,671次" in chunk for chunk in chunks)
+
+
+def test_caption_chunker_keeps_short_closing_phrases_from_becoming_orphans():
+    chunks = _chunk_caption_text(
+        "Anthropic不是简单更新，而是把10倍增长放到新的判断框架里。这一段必须和画面对上，否则观众会立刻出戏。",
+        max_len=10,
+    )
+
+    assert not any(chunk == "刻出戏" for chunk in chunks)
+    assert any("判断框架" in chunk for chunk in chunks)
+    assert any("画面对上" in chunk for chunk in chunks)
+    assert any("立刻出戏" in chunk for chunk in chunks)
+
+
+def test_caption_chunker_moves_leading_location_phrase_back_to_subject():
+    chunks = _chunk_caption_text(
+        "开发者社区在现金流上踩了刹车，这句话断在奇怪的位置就会影响口播和字幕对齐。",
+        max_len=10,
+    )
+
+    assert not any(chunk.startswith("在现金流上") for chunk in chunks)
+    assert any("开发者社区在现金流上" in chunk for chunk in chunks)
+    assert any("影响口播和字幕对齐" in chunk for chunk in chunks)
+
+
+def test_caption_chunker_keeps_parallel_english_brand_names_together():
+    chunks = _chunk_caption_text(
+        "DeepSeek让Google和Microsoft同时下场，不是说它马上赢，而是说它已经把成本压力推给了对手。",
+        max_len=10,
+    )
+
+    assert not any(chunk.startswith("和Microsoft") for chunk in chunks)
+    assert any("Google和Microsoft" in chunk for chunk in chunks)
+
+
+def test_caption_chunker_keeps_cloud_product_brand_phrase_together():
+    chunks = _chunk_caption_text(
+        "GCP Vertex AI这次有50B参数，但真正的问题不是热度而是交付。",
+        max_len=10,
+    )
+
+    assert any("GCP Vertex AI" in chunk for chunk in chunks)
+    assert not any(chunk == "AI这次有50B参数" for chunk in chunks)
+
+
+def test_caption_chunker_merges_short_lead_in_before_long_brand():
+    chunks = _chunk_caption_text(
+        "今天先看GCP Vertex AI，Nvidia把推理成本压到一半。",
+        max_len=10,
+    )
+
+    assert "今天先" not in chunks
+    assert any(chunk.startswith("今天先看GCP Vertex AI") for chunk in chunks)
+
+
+def test_caption_chunker_handles_literal_danshi_field_name():
+    chunks = _chunk_caption_text("但是这个词在这里是字段名不是转折词", max_len=10)
+
+    assert not any(chunk.startswith("是字段名") for chunk in chunks)
+    assert any("但是这个词" in chunk for chunk in chunks)
+    assert any("在这里" in chunk for chunk in chunks)

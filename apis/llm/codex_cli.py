@@ -21,6 +21,18 @@ class CodexCLIError(RuntimeError):
     pass
 
 
+DEFAULT_DISABLED_FEATURES = [
+    "plugins",
+    "apps",
+    "browser_use",
+    "browser_use_external",
+    "computer_use",
+    "tool_search",
+    "multi_agent",
+    "image_generation",
+]
+
+
 class CodexCLIClient:
     """LLM client backed by ``codex exec``."""
 
@@ -40,11 +52,28 @@ class CodexCLIClient:
         self.timeout = timeout or int(
             os.getenv("PIPI_CODEX_CLI_TIMEOUT_SECONDS")
             or os.getenv("PIPI_CLI_TIMEOUT_SECONDS")
+            or os.getenv("PIPI_OPENAI_TIMEOUT_SECONDS")
             or "180"
         )
+        self.reasoning_effort = (
+            os.getenv("PIPI_CODEX_REASONING_EFFORT")
+            or os.getenv("PIPI_CODEX_CLI_REASONING_EFFORT")
+            or "none"
+        ).strip()
+        self.ignore_user_config = os.getenv("PIPI_CODEX_IGNORE_USER_CONFIG", "1") != "0"
+        self.disabled_features = self._disabled_features()
         self.max_attempts = max(1, int(os.getenv("PIPI_CODEX_CLI_MAX_ATTEMPTS", "1")))
         if not Path(self.bin).exists():
             raise CodexCLIError(f"codex CLI 未找到: {self.bin}")
+
+    @staticmethod
+    def _disabled_features() -> list[str]:
+        if os.getenv("PIPI_CODEX_DISABLE_AGENT_FEATURES", "1") == "0":
+            return []
+        raw = os.getenv("PIPI_CODEX_DISABLED_FEATURES")
+        if not raw:
+            return list(DEFAULT_DISABLED_FEATURES)
+        return [item.strip() for item in raw.replace(";", ",").split(",") if item.strip()]
 
     @staticmethod
     def _messages_to_text(messages: list[dict] | str) -> str:
@@ -120,8 +149,12 @@ class CodexCLIClient:
                     "-o",
                     str(out_path),
                 ]
-                if os.getenv("PIPI_CODEX_IGNORE_USER_CONFIG", "0") == "1":
+                if self.ignore_user_config:
                     cmd.append("--ignore-user-config")
+                for feature in self.disabled_features:
+                    cmd.extend(["--disable", feature])
+                if self.reasoning_effort:
+                    cmd.extend(["-c", f"model_reasoning_effort={self.reasoning_effort}"])
                 if os.getenv("PIPI_CODEX_IGNORE_RULES", "1") != "0":
                     cmd.append("--ignore-rules")
                 if json_schema:
@@ -158,8 +191,22 @@ class CodexCLIClient:
                     "yuan": 0.0,
                     "attempts": attempt,
                     "timeout_seconds": self.timeout,
+                    "reasoning_effort": self.reasoning_effort,
+                    "ignore_user_config": self.ignore_user_config,
+                    "disabled_features": self.disabled_features,
+                    "prompt_chars": len(prompt),
                 }
-            except (subprocess.TimeoutExpired, CodexCLIError) as e:
+            except subprocess.TimeoutExpired as e:
+                last_error = CodexCLIError(
+                    "codex CLI 超时 "
+                    f"({self.timeout}s, model={self.model}, "
+                    f"reasoning={self.reasoning_effort or 'default'}, "
+                    f"ignore_user_config={self.ignore_user_config})"
+                )
+                if attempt >= self.max_attempts:
+                    break
+                time.sleep(min(3, attempt))
+            except CodexCLIError as e:
                 last_error = e
                 if attempt >= self.max_attempts:
                     break

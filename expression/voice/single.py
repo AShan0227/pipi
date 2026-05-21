@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import time
 import wave
@@ -18,6 +19,7 @@ import wave
 DEFAULT_VOICE = "zh-CN-YunjianNeural"
 DEFAULT_RATE = "+10%"
 DEFAULT_PITCH = "+0Hz"
+DEFAULT_EN_VOICE = "en-US-GuyNeural"
 
 
 def _offset_percent(value: str, delta: float) -> str:
@@ -53,20 +55,55 @@ def _delivery_settings(state, segment, rate: str, pitch: str) -> tuple[str, str]
     return rate, pitch
 
 
-def synth_single(text: str, out_path: str, state=None, segment=None) -> float:
+def _english_ratio(text: str) -> float:
+    letters = sum(1 for ch in text if ("A" <= ch <= "Z") or ("a" <= ch <= "z"))
+    cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
+    return letters / max(1, letters + cjk)
+
+
+def language_for_tts(text: str) -> str:
+    ratio = _english_ratio(text)
+    if ratio >= 0.72:
+        return "en"
+    if ratio >= 0.18:
+        return "mixed"
+    return "zh"
+
+
+def target_language_for_tts(text: str, state=None) -> str:
+    if state is not None:
+        try:
+            from core.language import content_language
+            run_language = content_language(state)
+            if run_language in {"en", "zh"}:
+                return run_language
+        except Exception:
+            pass
+    return language_for_tts(text)
+
+
+def synth_single(text: str, out_path: str, state=None, segment=None, *, preprocessed: bool = False) -> float:
     """生成 mp3/wav，返回时长（秒）"""
-    from expression.voice.preprocess import for_tts
-    text = for_tts(text, purpose=getattr(segment, "purpose", None))
+    if not preprocessed:
+        from expression.voice.preprocess import for_tts
+        text = for_tts(text, purpose=getattr(segment, "purpose", None), target_language=target_language_for_tts(text, state))
 
     voice = DEFAULT_VOICE
     rate = DEFAULT_RATE
     pitch = DEFAULT_PITCH
+    tts_engine = "edge"
     if state is not None:
         single_cfg = state.config.get("expression", {}).get("voices", {}).get("single", {})
         voice = single_cfg.get("voice", DEFAULT_VOICE)
         rate = single_cfg.get("rate", DEFAULT_RATE)
         pitch = single_cfg.get("pitch", DEFAULT_PITCH)
+        if target_language_for_tts(text, state) == "en":
+            en_cfg = state.config.get("expression", {}).get("voices", {}).get("en", {})
+            voice = en_cfg.get("voice", DEFAULT_EN_VOICE)
+            rate = en_cfg.get("rate", rate)
+            pitch = en_cfg.get("pitch", pitch)
         rate, pitch = _delivery_settings(state, segment, rate, pitch)
+        tts_engine = str((((state.config or {}).get("expression", {}) or {}).get("tts", {}) or {}).get("engine", "edge")).lower()
 
         from expression.voice.cosyvoice import provider_failure_should_raise, synth_cosyvoice, wants_cosyvoice
         if wants_cosyvoice(state):
@@ -89,7 +126,78 @@ def synth_single(text: str, out_path: str, state=None, segment=None) -> float:
                 if provider_failure_should_raise(state):
                     raise
 
-    return _edge_synth(text, voice, rate, pitch, out_path)
+    if tts_engine in {"say", "macos_say", "local_say"}:
+        return _macos_say_synth(text, out_path, state, rate=rate)
+
+    try:
+        return _edge_synth(text, voice, rate, pitch, out_path)
+    except Exception as edge_error:
+        if _local_tts_fallback_enabled(state):
+            if hasattr(state, "add_error"):
+                state.add_error(
+                    agent="voice",
+                    severity="warning",
+                    message=f"edge-tts 配音失败，回落本地 macOS say: {edge_error}",
+                )
+            return _macos_say_synth(text, out_path, state, rate=rate)
+        raise
+
+
+def _local_tts_fallback_enabled(state=None) -> bool:
+    if state is None:
+        return bool(shutil.which("say"))
+    cfg = (((state.config or {}).get("expression", {}) or {}).get("tts", {}) or {}).get("local_fallback", {}) or {}
+    return bool(cfg.get("enabled", True)) and bool(shutil.which(str(cfg.get("command", "say"))))
+
+
+def _edge_rate_to_wpm(rate: str, base: int) -> int:
+    try:
+        delta = float(str(rate or "0").strip().replace("%", ""))
+    except Exception:
+        delta = 0.0
+    return int(max(120, min(260, base * (1 + delta / 100.0))))
+
+
+def _macos_say_synth(text: str, out_path: str, state=None, *, rate: str = "+0%") -> float:
+    cfg = (((state.config or {}).get("expression", {}) or {}).get("tts", {}) or {}).get("local_fallback", {}) or {}
+    command = str(cfg.get("command", "say"))
+    say_bin = shutil.which(command)
+    if not say_bin:
+        raise RuntimeError("macOS say command not available for local TTS fallback")
+
+    voice = str(cfg.get("voice", "Tingting"))
+    base_wpm = int(cfg.get("rate_wpm", 185))
+    timeout = int(cfg.get("timeout_seconds", 90))
+    wpm = _edge_rate_to_wpm(rate, base_wpm)
+
+    out_file = Path(out_path)
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+    tmp_aiff = out_file.with_suffix(".say.aiff")
+    if tmp_aiff.exists():
+        tmp_aiff.unlink()
+    if out_file.exists():
+        out_file.unlink()
+
+    say_cmd = [say_bin, "-v", voice, "-r", str(wpm), "-o", str(tmp_aiff), text]
+    proc = subprocess.run(say_cmd, capture_output=True, text=True, timeout=timeout)
+    if proc.returncode != 0 or not tmp_aiff.exists() or tmp_aiff.stat().st_size < 1024:
+        raise RuntimeError(f"macOS say failed: {(proc.stderr or proc.stdout)[:240]}")
+
+    ffmpeg_cmd = [
+        "ffmpeg", "-y",
+        "-i", str(tmp_aiff),
+        "-ar", "44100",
+        "-ac", "1",
+        str(out_file),
+    ]
+    proc = subprocess.run(ffmpeg_cmd, capture_output=True, text=True, timeout=timeout)
+    try:
+        tmp_aiff.unlink()
+    except Exception:
+        pass
+    if proc.returncode != 0 or not out_file.exists() or out_file.stat().st_size < 1024:
+        raise RuntimeError(f"macOS say ffmpeg convert failed: {proc.stderr[:240]}")
+    return _audio_duration(str(out_file), str(out_file))
 
 
 def _edge_synth(text: str, voice: str, rate: str, pitch: str, out_path: str) -> float:

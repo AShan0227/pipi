@@ -17,9 +17,13 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from core.state import PipiState, Shot
+from core.visual_spec import parse_motion_spec
 from expression.visual import (
-    ai_gen, animation, broll, clip_search, code_video, comfy_image, html_anim, image_motion, reactions, screenshot,
+    ai_gen, animation, blank, broll, clip_search, code_video, comfy_image, html_anim, image_motion, motion_spec, reactions, screenshot,
 )
+
+
+_LOCAL_ANIMATION_ENGINES = {"animation", "html_anim", "motion_spec"}
 
 
 def _no_text_visual_fallback_prompt(shot: Shot) -> None:
@@ -34,6 +38,31 @@ def _no_fallback_mode(state: PipiState) -> bool:
     return bool(((state.config or {}).get("pipeline", {}) or {}).get("no_fallback_mode", False))
 
 
+def _disabled_local_animation_engines(state: PipiState) -> set[str]:
+    cfg = (((state.config or {}).get("visual_generation", {}) or {}).get("local_animation", {}) or {})
+    if cfg.get("enabled", True):
+        return set()
+    engines = cfg.get("disabled_engines") or sorted(_LOCAL_ANIMATION_ENGINES)
+    return {str(engine) for engine in engines}
+
+
+def _render_animation_disabled_blank(shot: Shot, asset_path: Path, state: PipiState, engine: str | None) -> None:
+    blank.render(shot, str(asset_path), state)
+    shot.asset_path = str(asset_path)
+    shot.asset_status = "ready_animation_disabled_blank"
+    shot.caption_overlay = ""
+    state.add_decision(
+        agent="visual",
+        decision_type="animation_engine_disabled",
+        chosen={
+            "shot_id": shot.shot_id,
+            "engine": engine,
+            "fallback": "blank",
+        },
+        rationale="Local synthetic animation engines are disabled; use black hold instead of low-quality cards or AI-generated filler.",
+    )
+
+
 def _fallback_chain(shot: Shot, asset_path: Path, state: PipiState, engine: str | None = None) -> None:
     """主 engine 失败时的降级链
     image_motion 是关键 - 用 AI 生图 + Ken Burns，不依赖任何 API key
@@ -45,6 +74,9 @@ def _fallback_chain(shot: Shot, asset_path: Path, state: PipiState, engine: str 
             message=f"shot {shot.shot_id} ({engine}) failed; no_fallback_mode 禁止视觉兜底",
         )
         return
+    if engine in _disabled_local_animation_engines(state):
+        _render_animation_disabled_blank(shot, asset_path, state, engine)
+        return
     if engine == "screenshot":
         try:
             screenshot._render_no_text_source_fallback(shot, str(asset_path), state)
@@ -53,11 +85,12 @@ def _fallback_chain(shot: Shot, asset_path: Path, state: PipiState, engine: str 
             return
         except Exception:
             pass
-    if engine == "animation":
+    if engine in {"animation", "motion_spec"}:
         try:
-            code_video.render(shot, str(asset_path), state, force_fallback=True)
+            _no_text_visual_fallback_prompt(shot)
+            image_motion.render(shot, str(asset_path), state)
             shot.asset_path = str(asset_path)
-            shot.asset_status = "ready_fallback_code_video"
+            shot.asset_status = "ready_fallback_image_motion"
             return
         except Exception:
             pass
@@ -80,13 +113,12 @@ def _fallback_chain(shot: Shot, asset_path: Path, state: PipiState, engine: str 
         return
     except Exception:
         pass
-    try:
-        code_video.render(shot, str(asset_path), state, force_fallback=True)
-        shot.asset_path = str(asset_path)
-        shot.asset_status = "ready_fallback_code_video"
-    except Exception as e:
-        state.add_error(agent="visual", severity="error",
-                        message=f"shot {shot.shot_id} all fallbacks failed: {e}")
+    shot.asset_status = "failed"
+    state.add_error(
+        agent="visual",
+        severity="error",
+        message=f"shot {shot.shot_id} all no-text fallbacks failed; text card fallback disabled",
+    )
 
 
 def generate_shot(state: PipiState, shot: Shot, out_dir: Path) -> Shot:
@@ -96,18 +128,28 @@ def generate_shot(state: PipiState, shot: Shot, out_dir: Path) -> Shot:
     engine = shot.visual_engine
 
     try:
+        if engine in _disabled_local_animation_engines(state):
+            _render_animation_disabled_blank(shot, asset_path, state, engine)
+            return shot
+
         if engine == "code_video":
             code_video.render(shot, str(asset_path), state)
+        elif engine == "blank":
+            blank.render(shot, str(asset_path), state)
         elif engine == "html_anim":
             try:
-                html_anim.render(shot, str(asset_path), state)
+                if parse_motion_spec(shot.visual_prompt):
+                    motion_spec.render(shot, str(asset_path), state)
+                else:
+                    html_anim.render(shot, str(asset_path), state)
             except Exception as e:
                 if _no_fallback_mode(state):
                     raise RuntimeError(f"html_anim failed with no_fallback_mode: {e}") from e
                 state.add_error(agent="visual", severity="warning",
-                                message=f"html_anim 失败回落 code_video: {e}")
-                code_video.render(shot, str(asset_path), state, force_fallback=True)
-                shot.asset_status = "ready_fallback_code_video"
+                                message=f"html_anim 失败回落无文字视觉: {e}")
+                _no_text_visual_fallback_prompt(shot)
+                image_motion.render(shot, str(asset_path), state)
+                shot.asset_status = "ready_fallback_image_motion"
         elif engine == "image_motion":
             image_motion.render(shot, str(asset_path), state)
         elif engine == "ai_gen":
@@ -162,16 +204,31 @@ def generate_shot(state: PipiState, shot: Shot, out_dir: Path) -> Shot:
                                 message=f"screenshot 失败回落无文字视觉: {e}")
                 screenshot._render_no_text_source_fallback(shot, str(asset_path), state)
                 shot.asset_status = "ready_fallback_image_motion"
+        elif engine == "motion_spec":
+            try:
+                motion_spec.render(shot, str(asset_path), state)
+            except Exception as e:
+                if _no_fallback_mode(state):
+                    raise RuntimeError(f"motion_spec failed with no_fallback_mode: {e}") from e
+                state.add_error(agent="visual", severity="warning",
+                                message=f"motion_spec 失败回落无文字视觉: {e}")
+                _no_text_visual_fallback_prompt(shot)
+                image_motion.render(shot, str(asset_path), state)
+                shot.asset_status = "ready_fallback_image_motion"
         elif engine == "animation":
             try:
-                animation.render(shot, str(asset_path), state)
+                if parse_motion_spec(shot.visual_prompt):
+                    motion_spec.render(shot, str(asset_path), state)
+                else:
+                    animation.render(shot, str(asset_path), state)
             except Exception as e:
                 if _no_fallback_mode(state):
                     raise RuntimeError(f"animation failed with no_fallback_mode: {e}") from e
                 state.add_error(agent="visual", severity="warning",
-                                message=f"animation 失败回落 code_video: {e}")
-                code_video.render(shot, str(asset_path), state, force_fallback=True)
-                shot.asset_status = "ready_fallback_code_video"
+                                message=f"animation 失败回落无文字视觉: {e}")
+                _no_text_visual_fallback_prompt(shot)
+                image_motion.render(shot, str(asset_path), state)
+                shot.asset_status = "ready_fallback_image_motion"
         elif engine in ("reaction", "freeze_frame"):
             shot.visual_prompt = (
                 "AI news documentary context, product interface and newsroom workflow, "
@@ -199,7 +256,7 @@ def generate_shot(state: PipiState, shot: Shot, out_dir: Path) -> Shot:
     # 验证产出尺寸 - 太小说明是退化的文字卡
     if shot.asset_path and Path(shot.asset_path).exists():
         size_kb = Path(shot.asset_path).stat().st_size / 1024
-        static_ok = engine in ("animation", "code_video", "html_anim", "screenshot", "freeze_frame", "reaction")
+        static_ok = engine in ("animation", "blank", "code_video", "html_anim", "motion_spec", "screenshot", "freeze_frame", "reaction")
         local_video_ok = shot.asset_status == "ready_local_video" or (
             engine == "broll" and '"kind": "open_video"' in (shot.visual_prompt or "")
         )
@@ -254,6 +311,20 @@ def visual_pipeline(state: PipiState) -> PipiState:
             except Exception as e:
                 state.add_error(agent="visual", severity="error", message=str(e))
 
+    motion_layered = 0
+    for shot in shots:
+        if not str(shot.asset_status or "").startswith("ready"):
+            continue
+        try:
+            if motion_spec.render_motion_layer(shot, state):
+                motion_layered += 1
+        except Exception as e:
+            state.add_error(
+                agent="visual",
+                severity="warning",
+                message=f"motion layer skipped for {shot.shot_id}: {e}",
+            )
+
     ready = sum(1 for sh in shots if sh.asset_status.startswith("ready"))
     engines_used = {}
     for sh in shots:
@@ -261,6 +332,6 @@ def visual_pipeline(state: PipiState) -> PipiState:
     state.add_decision(
         agent="visual",
         decision_type="assets_generated",
-        chosen={"ready": ready, "total": len(shots), "by_status": engines_used},
+        chosen={"ready": ready, "total": len(shots), "by_status": engines_used, "motion_layered": motion_layered},
     )
     return state

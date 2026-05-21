@@ -29,6 +29,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib import animation as mpl_animation
 from matplotlib import font_manager
+from matplotlib.patches import FancyBboxPatch
 
 from core.state import PipiState, Shot
 
@@ -77,6 +78,50 @@ def _compact_unit(unit: str) -> str:
     # Long units belong in the title/label. Repeating them after every bar
     # tends to clip at the right edge on 9:16 frames.
     return unit if len(unit) <= 4 else ""
+
+
+LABEL_TRANSLATIONS = {
+    "government adoption": "政府采用",
+    "community agent": "社区 Agent",
+    "enterprise readiness": "企业准备度",
+    "security confidence": "安全信任",
+    "funding signal": "融资信号",
+    "hiring pressure": "招聘压力",
+    "gpu demand": "算力需求",
+    "adoption pull": "企业采用",
+    "anthropic growth": "Anthropic增长",
+    "layoff pressure": "裁员压力",
+    "huggingface/transformers": "Transformers",
+    "huggingface transformers": "Transformers",
+    "openai/codex": "OpenAI Codex",
+    "ruvnet/ruflo": "Ruflo",
+    "awesome-chatgpt-repos": "ChatGPT\nRepos",
+    "awesome-chatgpt-repositories": "ChatGPT\nRepos",
+}
+
+
+def _clean_label(label: object, *, max_chars: int = 12) -> str:
+    text = re.sub(r"\s+", " ", str(label or "").strip())
+    text = LABEL_TRANSLATIONS.get(text.lower(), text)
+    if text == str(label or "").strip() and re.search(r"[/_-]", text):
+        text = re.sub(r"^awesome[-_]", "", text, flags=re.I)
+        text = re.sub(r"[/_-]+", " ", text).strip()
+    if _weighted_text_len(text) <= max_chars:
+        return text
+    wrapped = _wrap_timeline_text(text, max_chars=max(6, max_chars)).splitlines()
+    return "\n".join(wrapped[:2])
+
+
+def _clean_anim_title(title: object, *, fallback: str = "关键信号") -> str:
+    text = re.sub(r"\s+", " ", str(title or "").strip()) or fallback
+    text = re.sub(r"^(先看|再看|最后记住)[，,:：\s]*", "", text)
+    text = re.sub(r"\s*/\s*", " ", text)
+    text = re.sub(r"\b(stars|forks)\s*[.。…-]*\s*$", "", text, flags=re.I)
+    text = re.sub(r"(\d+)\s+月\s+(\d+)\s+日", r"\1月\2日", text)
+    text = re.sub(r"\bAI\s+热门", "AI热门", text, flags=re.I)
+    text = re.sub(r"\s+", " ", text).strip(" ，,。…")
+    lines = _wrap_timeline_text(text, max_chars=16).splitlines()[:2]
+    return "\n".join(lines)
 
 
 def _weighted_text_len(text: str) -> float:
@@ -163,6 +208,40 @@ def _bar_label_font(names: list[str]) -> int:
     return 26
 
 
+def _wrap_timeline_text(text: str, *, max_chars: int = 20) -> str:
+    text = str(text or "").strip()
+    if len(text) <= max_chars and _weighted_text_len(text) <= max_chars:
+        return text
+    parts = re.split(r"[\s/｜|]+", text)
+    if len(parts) >= 2 and all(parts):
+        lines: list[str] = []
+        cur = ""
+        for part in parts:
+            trial = f"{cur} / {part}".strip(" /") if cur else part
+            if _weighted_text_len(trial) <= max_chars:
+                cur = trial
+            else:
+                if cur:
+                    lines.append(cur)
+                cur = part
+        if cur:
+            lines.append(cur)
+        return "\n".join(lines[:2])
+    return f"{text[:max_chars]}\n{text[max_chars:max_chars * 2]}"
+
+
+def _timeline_event_font(events: list[str]) -> int:
+    wrapped = [_wrap_timeline_text(text) for text in events]
+    longest = max((_weighted_text_len(line) for text in wrapped for line in text.splitlines()), default=1.0)
+    if any("\n" in text for text in wrapped):
+        return 28 if longest <= 20 else 25
+    if longest > 22:
+        return 25
+    if longest > 17:
+        return 28
+    return 32
+
+
 # ============== 数据解析 ==============
 
 def _parse_data(prompt: str) -> dict | None:
@@ -201,9 +280,13 @@ def _parse_data(prompt: str) -> dict | None:
 
 def _render_bar_race(data: dict, theme: dict, out_path: Path,
                     duration: float, width: int, height: int, fps: int) -> bool:
-    """条形图增长动画"""
-    items = list(data.get("data", {}).items())
-    title = data.get("title", "")
+    """Editorial meter bars for numeric comparisons.
+
+    Keep this closer to a short-video motion graphic than a raw chart: thin
+    rails, compact labels, and no giant saturated rectangles.
+    """
+    items = list(data.get("data", {}).items())[:4]
+    title = str(data.get("title", "") or "关键数字")
     unit = _compact_unit(data.get("unit", ""))
     if len(items) < 2:
         return False
@@ -217,62 +300,101 @@ def _render_bar_race(data: dict, theme: dict, out_path: Path,
             values.append(0.0)
     n_items = len(items)
 
-    fig_w, fig_h = width / 100, height / 100
-    fig, ax = plt.subplots(figsize=(fig_w, fig_h), dpi=100)
+    fig, ax = plt.subplots(figsize=(width / 100, height / 100), dpi=100)
     fig.patch.set_facecolor(theme["bg"])
     ax.set_facecolor(theme["bg"])
+    ax.set_xlim(0, 1)
+    ax.set_ylim(0, 1)
+    ax.axis("off")
 
-    # 配色：从 primary 到 accent 渐变
-    colors_map = [theme["primary"], theme["accent"], theme["speaker_a"], theme["speaker_b"], (0.5, 0.7, 1.0), (0.9, 0.5, 0.9)]
+    # Subtle grid texture so the animation feels integrated with the PIPI frame.
+    for y in np.linspace(0.16, 0.84, 8):
+        ax.plot([0.08, 0.92], [y, y], color=theme["text"], alpha=0.035, linewidth=1)
+    for x in np.linspace(0.10, 0.90, 7):
+        ax.plot([x, x], [0.14, 0.86], color=theme["speaker_a"], alpha=0.035, linewidth=1)
 
-    total_frames = int(duration * fps)
+    colors_map = [theme["speaker_a"], theme["accent"], theme["primary"], theme["speaker_b"]]
+    total_frames = max(1, int(duration * fps))
     max_value = max(values) or 1.0
-    bars = ax.barh(range(n_items), [0] * n_items, color=colors_map[:n_items], edgecolor="none", height=0.58)
-    ax.set_yticks(range(n_items))
-    ax.set_yticklabels([])
-    ax.set_xticks([])
-    ax.tick_params(axis="y", length=0)
-    ax.tick_params(axis="x", length=0)
-    ax.set_xlim(-max_value * 0.22, max_value * 1.28)
-    ax.set_ylim(-0.5, n_items - 0.5)
-    for spine in ax.spines.values():
-        spine.set_visible(False)
-    if title:
-        ax.set_title(title, color=theme["text"], fontsize=34, fontweight="bold", pad=18, **_font_kwargs())
-    ax.invert_yaxis()
-    fig.subplots_adjust(left=0.16, right=0.88, top=0.70, bottom=0.24)
 
-    label_font = _bar_label_font(names)
-    name_labels = [
-        ax.text(-max_value * 0.19, i, _wrap_bar_label(name), color=theme["text"],
-                fontsize=label_font, fontweight="bold", va="center", ha="left",
-                linespacing=1.05, **_font_kwargs())
-        for i, name in enumerate(names)
-    ]
-    text_labels = [
-        ax.text(0, i, "", color=theme["text"], fontsize=22, fontweight="bold",
-                va="center", ha="left", **_font_kwargs())
-        for i in range(n_items)
-    ]
+    title_lines = _clean_anim_title(title, fallback="关键信号").splitlines()[:2]
+    ax.text(
+        0.12, 0.86, "\n".join(title_lines),
+        color=theme["text"], fontsize=31 if len(title_lines) == 1 else 27,
+        fontweight="bold", ha="left", va="top", linespacing=1.06,
+        transform=ax.transAxes, **_font_kwargs(),
+    )
+    ax.plot([0.12, 0.58], [0.765, 0.765], color=theme["accent"], linewidth=4.5, solid_capstyle="round")
 
-    # 增长动画（前 70% 时间）+ 保持（后 30%）
-    grow_frames = int(total_frames * 0.7)
+    row_ys = np.linspace(0.62, 0.32, n_items)
+    bar_x = 0.41
+    bar_w = 0.34
+    bar_h = 0.028
+    labels = []
+    value_labels = []
+    fills = []
+    tracks = []
+    for idx, (name, value, y) in enumerate(zip(names, values, row_ys)):
+        color = colors_map[idx % len(colors_map)]
+        label = _clean_label(name, max_chars=10)
+        labels.append(
+            ax.text(
+                0.36, y, label,
+                color=theme["text"], alpha=0.94, fontsize=max(17, min(22, _bar_label_font(names))),
+                fontweight="bold", ha="right", va="center", linespacing=0.94,
+                transform=ax.transAxes, **_font_kwargs(),
+            )
+        )
+        track = FancyBboxPatch(
+            (bar_x, y - bar_h / 2),
+            bar_w,
+            bar_h,
+            boxstyle="round,pad=0.004,rounding_size=0.018",
+            transform=ax.transAxes,
+            facecolor=(1, 1, 1, 0.10),
+            edgecolor=(1, 1, 1, 0.16),
+            linewidth=1,
+        )
+        fill = FancyBboxPatch(
+            (bar_x, y - bar_h / 2),
+            0.002,
+            bar_h,
+            boxstyle="round,pad=0.004,rounding_size=0.018",
+            transform=ax.transAxes,
+            facecolor=color,
+            edgecolor=color,
+            linewidth=0,
+            alpha=0.92,
+        )
+        ax.add_patch(track)
+        ax.add_patch(fill)
+        tracks.append(track)
+        fills.append(fill)
+        value_labels.append(
+            ax.text(
+                0.80, y, "",
+                color=color, fontsize=27, fontweight="bold",
+                ha="left", va="center", transform=ax.transAxes, **_font_kwargs(),
+            )
+        )
+
+    grow_frames = max(1, int(total_frames * 0.68))
 
     def update(frame):
         if frame < grow_frames:
             progress = frame / grow_frames
-            # 缓动函数 - ease out cubic
             eased = 1 - (1 - progress) ** 3
         else:
             eased = 1.0
-        for i, (bar, val, label) in enumerate(zip(bars, values, text_labels)):
-            cur_val = val * eased
-            bar.set_width(cur_val)
-            label.set_x(min(cur_val + max_value * 0.02, max_value * 1.13))
+        for idx, (fill, val, label) in enumerate(zip(fills, values, value_labels)):
+            local = max(0.0, min(1.0, eased * 1.12 - idx * 0.08))
+            cur_val = val * local
+            fill.set_width(max(0.002, bar_w * (cur_val / max_value)))
             if eased > 0.05:
                 disp = f"{cur_val:.1f}{unit}" if unit == "%" else f"{cur_val:.0f}{unit}"
                 label.set_text(disp)
-        return list(bars) + name_labels + text_labels
+                label.set_alpha(0.45 + 0.55 * local)
+        return [*tracks, *fills, *labels, *value_labels]
 
     anim = mpl_animation.FuncAnimation(fig, update, frames=total_frames, interval=1000/fps, blit=False)
     anim.save(str(out_path), writer="ffmpeg", fps=fps,
@@ -615,7 +737,7 @@ def _render_compare(data: dict, theme: dict, out_path: Path,
 
 def _render_timeline(data: dict, theme: dict, out_path: Path,
                      duration: float, width: int, height: int, fps: int) -> bool:
-    """Vertical timeline for list-shaped event data."""
+    """Sequential signal stack for process/timeline facts."""
     raw_items = data.get("data") or data.get("events") or []
     if isinstance(raw_items, dict):
         raw_items = [{"year": k, "event": v} for k, v in raw_items.items()]
@@ -639,45 +761,81 @@ def _render_timeline(data: dict, theme: dict, out_path: Path,
     fig, ax = plt.subplots(figsize=(width/100, height/100), dpi=100)
     fig.patch.set_facecolor(theme["bg"])
     ax.set_facecolor(theme["bg"])
+    ax.set_xlim(0, 1)
+    ax.set_ylim(0, 1)
     ax.axis("off")
 
-    title = data.get("title") or "关键时间线"
-    ax.text(0.5, 0.76, title, color=theme["text"],
-            fontsize=44, fontweight="bold", ha="center", va="center",
-            transform=ax.transAxes, **_font_kwargs())
+    title = _clean_anim_title(data.get("title") or "关键时间线", fallback="关键时间线")
+    ax.text(
+        0.10, 0.84, title,
+        color=theme["text"], fontsize=31 if "\n" in title else 35,
+        fontweight="bold", ha="left", va="top",
+        linespacing=1.06, transform=ax.transAxes, **_font_kwargs(),
+    )
+    ax.plot([0.10, 0.64], [0.762, 0.762], color=theme["accent"], linewidth=5, solid_capstyle="round")
 
-    x = 0.22
-    y_top = 0.66
-    y_bottom = 0.24
-    ys = np.linspace(y_top, y_bottom, len(events))
-    line, = ax.plot([x, x], [y_top, y_bottom], color=theme["primary"], linewidth=6,
+    for y in np.linspace(0.18, 0.82, 6):
+        ax.plot([0.08, 0.92], [y, y], color=theme["text"], alpha=0.035, linewidth=1)
+    for x in np.linspace(0.14, 0.86, 5):
+        ax.plot([x, x], [0.16, 0.80], color=theme["speaker_a"], alpha=0.03, linewidth=1)
+
+    ys = np.linspace(0.63, 0.28, min(len(events), 4))
+    events = events[:4]
+    rail, = ax.plot([0.16, 0.16], [ys[0], ys[-1]], color=theme["text"], alpha=0.16, linewidth=4,
                     solid_capstyle="round", transform=ax.transAxes)
     dots = []
+    cards = []
     labels = []
+    event_font = _timeline_event_font([event for _, event in events])
     for idx, ((when, event), y) in enumerate(zip(events, ys)):
-        dot = ax.scatter([x], [y], s=360, color=theme["accent"],
-                         edgecolor=theme["text"], linewidth=2,
+        color = [theme["accent"], theme["speaker_a"], theme["speaker_b"], theme["primary"]][idx % 4]
+        dot = ax.scatter([0.16], [y], s=210, color=color,
+                         edgecolor=theme["bg"], linewidth=2.5,
                          transform=ax.transAxes, zorder=3)
         dots.append(dot)
-        labels.append(ax.text(x + 0.08, y + 0.025, when, color=theme["accent"],
-                              fontsize=30, fontweight="bold", ha="left", va="center",
-                              transform=ax.transAxes, **_font_kwargs()))
-        labels.append(ax.text(x + 0.08, y - 0.025, event[:28], color=theme["text"],
-                              fontsize=34, fontweight="bold", ha="left", va="center",
-                              transform=ax.transAxes, **_font_kwargs()))
+        when_text = _clean_label(when, max_chars=12) if when else ""
+        event_text = _clean_label(event, max_chars=15)
+        card = FancyBboxPatch(
+            (0.22, y - 0.055), 0.64, 0.11,
+            boxstyle="round,pad=0.018,rounding_size=0.028",
+            transform=ax.transAxes,
+            facecolor=(0.06, 0.08, 0.11, 0.80),
+            edgecolor=(*color, 0.38),
+            linewidth=1.6,
+        )
+        ax.add_patch(card)
+        cards.append(card)
+        if when_text:
+            labels.append(ax.text(
+                0.255, y + 0.022, when_text, color=color,
+                fontsize=18 if "\n" in when_text else 21, fontweight="bold",
+                ha="left", va="center", linespacing=1.0,
+                transform=ax.transAxes, **_font_kwargs(),
+            ))
+        labels.append(ax.text(
+            0.255, y - (0.020 if when_text else 0.0), event_text, color=theme["text"],
+            fontsize=max(20, event_font - 6), fontweight="bold",
+            ha="left", va="center", linespacing=1.02,
+            transform=ax.transAxes, **_font_kwargs(),
+        ))
 
     total_frames = max(1, int(duration * fps))
 
     def update(frame):
         progress = min(1.0, frame / max(total_frames * 0.65, 1))
         visible_count = int(np.ceil(progress * len(events)))
-        line.set_alpha(min(1.0, progress * 1.3))
+        rail.set_alpha(min(0.35, 0.08 + progress * 0.35))
         for idx, dot in enumerate(dots):
             dot.set_alpha(1.0 if idx < visible_count else 0.15)
-        for idx, label in enumerate(labels):
-            event_idx = idx // 2
-            label.set_alpha(1.0 if event_idx < visible_count else 0.2)
-        return [line, *dots, *labels]
+        for idx, card in enumerate(cards):
+            card.set_alpha(0.88 if idx < visible_count else 0.18)
+        label_cursor = 0
+        for event_idx, (when, _event) in enumerate(events):
+            count = 2 if when else 1
+            for label in labels[label_cursor:label_cursor + count]:
+                label.set_alpha(1.0 if event_idx < visible_count else 0.18)
+            label_cursor += count
+        return [rail, *dots, *cards, *labels]
 
     anim = mpl_animation.FuncAnimation(fig, update, frames=total_frames, interval=1000/fps, blit=False)
     anim.save(str(out_path), writer="ffmpeg", fps=fps,
@@ -685,6 +843,85 @@ def _render_timeline(data: dict, theme: dict, out_path: Path,
               savefig_kwargs={"facecolor": theme["bg"]})
     plt.close(fig)
     return True
+
+
+def _render_market_squeeze(data: dict, theme: dict, out_path: Path,
+                           duration: float, width: int, height: int, fps: int) -> bool:
+    """Render a no-text rhythm bridge for abstract concepts.
+
+    PIPI's evidence should come from real screenshots/video plus captions.
+    When the director asks for a vague concept animation, avoid making a fake
+    "explanation card"; use motion only to bridge two real-material shots.
+    """
+    total_frames = max(1, int(duration * fps))
+
+    fig_w, fig_h = width / 100, height / 100
+    fig, ax = plt.subplots(figsize=(fig_w, fig_h), dpi=100)
+    fig.patch.set_facecolor(theme["bg"])
+    ax.set_facecolor(theme["bg"])
+    ax.set_xlim(0, 1)
+    ax.set_ylim(0, 1)
+    ax.axis("off")
+
+    for y in np.linspace(0.18, 0.80, 7):
+        ax.plot([0.10, 0.90], [y, y], color=theme["speaker_a"], alpha=0.025, linewidth=1.0)
+    for x in np.linspace(0.16, 0.84, 6):
+        ax.plot([x, x], [0.16, 0.82], color=theme["accent"], alpha=0.020, linewidth=1.0)
+
+    rails = [
+        ax.plot([], [], color=theme["accent"], linewidth=5, alpha=0.78, solid_capstyle="round",
+                transform=ax.transAxes)[0],
+        ax.plot([], [], color=theme["speaker_a"], linewidth=4, alpha=0.58, solid_capstyle="round",
+                transform=ax.transAxes)[0],
+        ax.plot([], [], color=theme["text"], linewidth=2, alpha=0.18, solid_capstyle="round",
+                transform=ax.transAxes)[0],
+    ]
+    dots = [
+        ax.scatter([0.5], [0.5], s=0, color=[theme["accent"]], alpha=0.85, transform=ax.transAxes),
+        ax.scatter([0.5], [0.5], s=0, color=[theme["speaker_a"]], alpha=0.70, transform=ax.transAxes),
+    ]
+
+    def update(frame: int):
+        p = min(1.0, frame / max(1, total_frames - 1))
+        ease = 1 - (1 - p) ** 3
+        x0 = 0.18 + 0.08 * np.sin(p * np.pi)
+        x1 = 0.82 - 0.06 * np.sin(p * np.pi)
+        rails[0].set_data([x0, x0 + (x1 - x0) * ease], [0.54, 0.54])
+        rails[1].set_data([0.28, 0.28 + 0.44 * min(1.0, max(0.0, p * 1.4 - 0.16))], [0.44, 0.44])
+        rails[2].set_data([0.20, 0.80], [0.62 - 0.10 * ease, 0.38 + 0.10 * ease])
+        dots[0].set_offsets([[x0 + (x1 - x0) * ease, 0.54]])
+        dots[1].set_offsets([[0.28 + 0.44 * min(1.0, max(0.0, p * 1.4 - 0.16)), 0.44]])
+        dots[0].set_sizes([160 + 220 * np.sin(p * np.pi)])
+        dots[1].set_sizes([90 + 150 * min(1.0, max(0.0, p * 1.5 - 0.2))])
+        return [*rails, *dots]
+
+    anim = mpl_animation.FuncAnimation(fig, update, frames=total_frames, interval=1000 / fps, blit=False)
+    anim.save(str(out_path), writer="ffmpeg", fps=fps,
+              extra_args=["-pix_fmt", "yuv420p", "-vcodec", "libx264"],
+              savefig_kwargs={"facecolor": theme["bg"]})
+    plt.close(fig)
+    return True
+
+
+def _render_concept_motion(data: dict, theme: dict, out_path: Path,
+                           duration: float, width: int, height: int, fps: int) -> bool:
+    title = str(data.get("title") or data.get("summary") or data.get("chart") or "观点转场").strip()
+    if not title:
+        return False
+    return _render_market_squeeze(
+        {
+            "title": title,
+            "top": data.get("top") or data.get("kicker") or "信号",
+            "bottom": data.get("bottom") or data.get("subtitle") or "变化",
+            "middle": data.get("middle") or data.get("body") or title,
+        },
+        theme,
+        out_path,
+        duration,
+        width,
+        height,
+        fps,
+    )
 
 
 # ============== 主入口 ==============
@@ -698,10 +935,11 @@ def render(shot: Shot, out_path: str, state: PipiState) -> str:
 
     data = _parse_data(shot.visual_prompt or "") or _parse_data(shot.caption_overlay or "")
     if not data:
-        # 没有可解析数据时，保持结构化卡片，不再回落到抽象 AI 图。
-        from expression.visual.code_video import render as cv
-        shot.asset_status = "ready_fallback_code_video"
-        return cv(shot, out_path, state, force_fallback=True)
+        data = {
+            "chart": "concept_motion",
+            "title": str(shot.caption_overlay or shot.visual_prompt or "观点转场")[:24],
+            "middle": str(shot.visual_prompt or shot.caption_overlay or "观点转场")[:32],
+        }
 
     chart = data.get("chart", "bar")
     out_p = Path(out_path)
@@ -710,23 +948,27 @@ def render(shot: Shot, out_path: str, state: PipiState) -> str:
     try:
         if chart == "counter":
             ok = _render_counter(data, theme, out_p, duration, width, height, fps)
+        elif chart in {"bar", "bar_race", "rank"}:
+            ok = _render_bar_race(data, theme, out_p, duration, width, height, fps)
         elif chart in {"fact_grid", "facts"}:
             ok = _render_fact_grid(data, theme, out_p, duration, width, height, fps)
-        elif chart in {"timeline", "process"}:
+        elif chart in {"timeline", "process", "signal_stack"}:
             ok = _render_timeline(data, theme, out_p, duration, width, height, fps)
         elif isinstance(data.get("data"), list):
             ok = _render_timeline(data, theme, out_p, duration, width, height, fps)
         elif chart in ("compare", "vs"):
             ok = _render_compare(data, theme, out_p, duration, width, height, fps)
+        elif chart in {"market_squeeze", "squeeze", "pressure"}:
+            ok = _render_market_squeeze(data, theme, out_p, duration, width, height, fps)
         else:
-            ok = _render_bar_race(data, theme, out_p, duration, width, height, fps)
+            ok = _render_concept_motion(data, theme, out_p, duration, width, height, fps)
     except Exception as e:
         state.add_error(agent="visual", severity="warning",
                         message=f"animation 失败: {e}")
         ok = False
 
     if not ok:
-        from expression.visual.code_video import render as cv
-        shot.asset_status = "ready_fallback_code_video"
-        return cv(shot, out_path, state, force_fallback=True)
+        ok = _render_concept_motion(data, theme, out_p, duration, width, height, fps)
+    if not ok:
+        raise RuntimeError("animation data could not be rendered without text-card fallback")
     return out_path

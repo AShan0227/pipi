@@ -6,7 +6,7 @@ from rendering.montage import montage_video_filter, should_polish_shot
 
 
 def test_montage_polishes_real_material_but_not_cards():
-    state = PipiState(config={"output": {"montage": {"enabled": True}}})
+    state = PipiState(config={"output": {"montage": {"enabled": True}, "motion_effects": {"enabled": True}}})
     real = Shot(segment_id="seg", order=1, duration=2.0, visual_engine="broll")
     card = Shot(segment_id="seg", order=2, duration=2.0, visual_engine="html_anim")
 
@@ -22,7 +22,8 @@ def test_montage_filter_adds_non_text_cut_markers():
                     "enabled": True,
                     "accent_color": "0x6EE7D8",
                     "warm_color": "0xFFD60A",
-                }
+                },
+                "motion_effects": {"enabled": True},
             }
         }
     )
@@ -32,8 +33,10 @@ def test_montage_filter_adds_non_text_cut_markers():
 
     assert "drawbox" in vf
     assert "eq=contrast" in vf
+    assert "scale=w='trunc(1080" in vf
+    assert "crop=1080:1920" in vf
     assert "drawtext" not in vf
-    assert "between(t,0,0.160)" in vf
+    assert "between(t,0,0.140)" in vf
 
 
 def test_adjust_clip_applies_montage_without_changing_duration(tmp_path, monkeypatch):
@@ -48,7 +51,7 @@ def test_adjust_clip_applies_montage_without_changing_duration(tmp_path, monkeyp
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
     monkeypatch.setattr(timeline.subprocess, "run", fake_run)
-    state = PipiState(config={"output": {"montage": {"enabled": True}}})
+    state = PipiState(config={"output": {"montage": {"enabled": True}, "motion_effects": {"enabled": True}}})
     shot = Shot(segment_id="seg", order=1, duration=2.0, visual_engine="screenshot")
 
     timeline._adjust_clip(
@@ -67,3 +70,122 @@ def test_adjust_clip_applies_montage_without_changing_duration(tmp_path, monkeyp
     vf = cmd[cmd.index("-vf") + 1]
     assert "drawbox" in vf
     assert out_path.exists()
+
+
+def test_adjust_clip_keeps_filters_plain_when_montage_disabled(tmp_path, monkeypatch):
+    in_path = tmp_path / "in.mp4"
+    out_path = tmp_path / "out.mp4"
+    in_path.write_bytes(b"video")
+    seen = {}
+
+    def fake_run(cmd, *args, **kwargs):
+        seen["cmd"] = cmd
+        out_path.write_bytes(b"mp4")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(timeline.subprocess, "run", fake_run)
+    state = PipiState(config={"output": {"montage": {"enabled": False}, "motion_effects": {"enabled": False}}})
+    shot = Shot(segment_id="seg", order=1, duration=2.0, visual_engine="screenshot")
+
+    timeline._adjust_clip(
+        str(in_path),
+        2.0,
+        str(out_path),
+        fps=30,
+        width=1080,
+        height=1920,
+        shot=shot,
+        state=state,
+    )
+
+    vf = seen["cmd"][seen["cmd"].index("-vf") + 1]
+    assert "drawbox" not in vf
+    assert "rotate=" not in vf
+    assert "fade=" not in vf
+
+
+def test_adjust_clip_consumes_transition_metadata_with_fade_handles(tmp_path, monkeypatch):
+    in_path = tmp_path / "in.mp4"
+    out_path = tmp_path / "out.mp4"
+    in_path.write_bytes(b"video")
+    seen = {}
+
+    def fake_run(cmd, *args, **kwargs):
+        seen["cmd"] = cmd
+        out_path.write_bytes(b"mp4")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(timeline.subprocess, "run", fake_run)
+    state = PipiState(
+        config={
+            "output": {
+                "montage": {"enabled": False},
+                "timeline_transitions": {"enabled": True, "duration_seconds": 0.12},
+            }
+        }
+    )
+    shot = Shot(
+        segment_id="seg",
+        order=1,
+        duration=2.0,
+        visual_engine="screenshot",
+        transition_in="fade",
+        transition_out="fade",
+    )
+
+    timeline._adjust_clip(
+        str(in_path),
+        2.0,
+        str(out_path),
+        fps=30,
+        width=1080,
+        height=1920,
+        shot=shot,
+        state=state,
+    )
+
+    vf = seen["cmd"][seen["cmd"].index("-vf") + 1]
+    assert "fade=t=in" in vf
+    assert "fade=t=out" in vf
+
+
+def test_source_audio_adjust_applies_per_shot_ducking(tmp_path, monkeypatch):
+    src = tmp_path / "source.m4a"
+    out_path = tmp_path / "leveled.m4a"
+    src.write_bytes(b"audio")
+    seen = {}
+
+    def fake_run(cmd, *args, **kwargs):
+        seen["cmd"] = cmd
+        out_path.write_bytes(b"leveled")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(timeline.subprocess, "run", fake_run)
+
+    timeline._adjust_audio_clip(str(src), 2.5, str(out_path), db_below_voice=18)
+
+    af = seen["cmd"][seen["cmd"].index("-af") + 1]
+    assert "volume=-18.00dB" in af
+    assert "afade=t=in" in af
+    assert "afade=t=out" in af
+    assert out_path.exists()
+
+
+def test_source_audio_adjust_uses_policy_specific_fades(tmp_path, monkeypatch):
+    src = tmp_path / "source.m4a"
+    out_path = tmp_path / "leveled.m4a"
+    src.write_bytes(b"audio")
+    seen = {}
+
+    def fake_run(cmd, *args, **kwargs):
+        seen["cmd"] = cmd
+        out_path.write_bytes(b"leveled")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(timeline.subprocess, "run", fake_run)
+
+    timeline._adjust_audio_clip(str(src), 2.0, str(out_path), db_below_voice=12, policy="nat_pop")
+
+    af = seen["cmd"][seen["cmd"].index("-af") + 1]
+    assert "afade=t=in:d=0.060" in af
+    assert "volume=-12.00dB" in af

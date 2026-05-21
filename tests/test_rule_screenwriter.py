@@ -48,7 +48,7 @@ def _state() -> PipiState:
 def test_rule_screenwriter_generates_watchable_chinese_fallback():
     payload = build_script_payload(_state())
 
-    assert payload["hook"] == "三条AI新闻，一个信号！"
+    assert payload["hook"] == "AI落地开始拼信任！"
     assert len(payload["segments"]) >= 8
     assert payload["segments"][0]["text"] != "2026！"
     joined = " ".join(seg["text"] for seg in payload["segments"])
@@ -63,7 +63,7 @@ def test_screenwriter_fallback_uses_rule_screenwriter():
 
     assert payload["notes"].startswith("podcastfy_screenwriter delegated_to_rule")
     assert payload["segments"][0]["purpose"] == "hook"
-    assert payload["segments"][0]["text"] == "三条AI新闻，一个信号！"
+    assert payload["segments"][0]["text"] == "AI落地开始拼信任！"
 
 
 def test_podcastfy_screenwriter_builds_material_backed_spoken_script(tmp_path):
@@ -143,3 +143,39 @@ def test_podcastfy_screenwriter_expands_for_long_target(tmp_path):
     assert len(payload["segments"]) >= 12
     assert payload["estimated_duration"] >= 100
     assert all(seg["visual_hint"].startswith("material_id=") for seg in payload["segments"][:10])
+
+
+def test_podcastfy_screenwriter_does_not_narrate_youtube_domain(tmp_path):
+    state = _state()
+    state.target_length_seconds = 95
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"video")
+    state.material_pack = MaterialPack(
+        topic_id=state.selected_topic.topic_id,
+        assets=[
+            MaterialAsset(
+                kind="open_video",
+                title="OpenAI's ChatGPT 5.5 Instant: The Good, The Bad And The Insane",
+                source_url="https://www.youtube.com/watch?v=abc",
+                local_path=str(video),
+                status="ready",
+                description="OpenAI ChatGPT 5.5 Instant model release analysis",
+            ),
+            MaterialAsset(
+                kind="web_screenshot",
+                title="DeepSeek V4 AI Beats Billion Dollar Systems",
+                source_url="https://example.com/deepseek-v4",
+                local_path=str(tmp_path / "deepseek.png"),
+                status="ready",
+                description="DeepSeek V4 benchmark result",
+            ),
+        ],
+    )
+    (tmp_path / "deepseek.png").write_bytes(b"png")
+
+    payload = build_podcastfy_payload(state, RuntimeError("timeout"))
+    joined = " ".join(seg["text"] for seg in payload["segments"])
+
+    assert "youtube.com" not in joined
+    assert "example.com" not in joined
+    assert "OpenAI" in joined

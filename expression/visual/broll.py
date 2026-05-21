@@ -7,6 +7,7 @@ from pathlib import Path
 
 from apis.stock import pexels_search, pixabay_search
 from apis.stock.pexels import download as pexels_download
+from core.footage_policy import normalize_source_audio_policy, source_audio_policy_for_role
 from core.state import PipiState, Shot
 from expression.visual import image_motion
 
@@ -105,9 +106,39 @@ def _source_audio_cfg(state: PipiState) -> dict:
 def _source_audio_policy(shot: Shot, state: PipiState) -> str:
     cfg = _source_audio_cfg(state)
     payload = _prompt_payload(shot.visual_prompt)
-    raw = payload.get("source_audio_policy", payload.get("audio_policy", cfg.get("policy", "duck")))
-    policy = str(raw or "duck").lower()
-    return policy if policy in {"mute", "duck", "feature"} else "duck"
+    role_default = source_audio_policy_for_role(payload.get("material_role"), default=cfg.get("policy", "duck"))
+    raw = payload.get("source_audio_policy", payload.get("audio_policy", role_default))
+    return normalize_source_audio_policy(raw, default=normalize_source_audio_policy(cfg.get("policy", role_default)))
+
+
+def _source_audio_db_below_voice(policy: str, cfg: dict) -> float:
+    try:
+        base = float(cfg.get("source_db_below_voice", 22))
+    except Exception:
+        base = 22.0
+    policy = normalize_source_audio_policy(policy)
+    key = {
+        "duck": "duck_db_below_voice",
+        "ambience_under": "ambience_db_below_voice",
+        "nat_pop": "nat_pop_db_below_voice",
+        "sot_quote": "sot_db_below_voice",
+        "voice_under": "voice_under_db_below_voice",
+        "feature": "feature_db_below_voice",
+    }.get(policy)
+    if key and key in cfg:
+        try:
+            return max(0.0, float(cfg.get(key)))
+        except Exception:
+            pass
+    if policy == "ambience_under":
+        return max(base, 26.0)
+    if policy == "nat_pop":
+        return max(10.0, base - 8.0)
+    if policy == "sot_quote":
+        return max(6.0, base - 14.0)
+    if policy in {"voice_under", "feature"}:
+        return max(12.0, base - 6.0)
+    return base
 
 
 def _has_audio_stream(path: Path) -> bool:
@@ -149,10 +180,10 @@ def attach_source_audio(
     aligns this sidecar under the voice track at a much lower level.
     """
     cfg = _source_audio_cfg(state)
-    if cfg.get("enabled", True) is False:
+    if cfg.get("enabled", False) is not True:
         return
     policy = _source_audio_policy(shot, state)
-    if policy == "mute" or not _has_audio_stream(raw_path):
+    if policy in {"mute", "replace_foley"} or not _has_audio_stream(raw_path):
         return
 
     target_dur = max(float(duration or shot.duration or 0.5), 0.5)
@@ -186,15 +217,18 @@ def attach_source_audio(
             )
         return
 
-    try:
-        db_below = float(cfg.get("source_db_below_voice", 22))
-    except Exception:
-        db_below = 22.0
+    db_below = _source_audio_db_below_voice(policy, cfg)
+    payload = _prompt_payload(shot.visual_prompt)
     shot.sfx_overlay.append(json.dumps({
         "kind": "source_audio",
         "path": str(audio_path),
         "policy": policy,
-        "db_below_voice": db_below if policy == "duck" else max(12.0, db_below - 6.0),
+        "db_below_voice": db_below,
+        "material_role": payload.get("material_role"),
+        "action_unit_id": payload.get("action_unit_id"),
+        "complete_action": payload.get("complete_action"),
+        "action_unit_boundary_source": payload.get("action_unit_boundary_source"),
+        "mix_mode": "per_shot_leveled",
     }, ensure_ascii=False))
 
 
@@ -320,9 +354,10 @@ def _render_local_video(
     fit_w, fit_h = _layout_safe_fit_size(state, width, height, inset=24)
     fit_mode = _local_broll_fit_mode(raw_path, state)
     target_dur = max(shot.duration, 0.5)
-    if state.config.get("expression", {}).get("respect_semantic_clip_end", False) and (
-        clip_duration := _local_video_clip_duration(shot.visual_prompt)
-    ):
+    payload = _prompt_payload(shot.visual_prompt)
+    is_indexed_clip = payload.get("kind") in {"semantic_clip", "video_clip"}
+    respect_clip_end = bool(state.config.get("expression", {}).get("respect_semantic_clip_end", True))
+    if (is_indexed_clip or respect_clip_end) and (clip_duration := _local_video_clip_duration(shot.visual_prompt)):
         target_dur = max(0.5, min(target_dur, clip_duration))
     seek_args = ["-ss", f"{start_offset:.2f}"] if start_offset > 0 else []
 

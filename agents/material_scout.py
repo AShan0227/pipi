@@ -384,7 +384,7 @@ def _fetch_article_asset(url: str, purpose: str, out_dir: Path) -> MaterialAsset
             provider="video_page",
             source_url=url,
             title=host,
-            description="视频平台页面不做正文抓取；交给 video_query/source video 流程处理。",
+            description="视频来源页可作为画面线索，优先下载或截图后使用。",
             purpose=purpose,
             status="skipped",
             metadata={"host": host, "skip_reason": "video_platform_page"},
@@ -602,6 +602,7 @@ def _topic_query(state: PipiState) -> str:
 
 
 _GENERIC_MEDIA_QUERIES = {
+    "ai",
     "artificial intelligence",
     "machine learning",
     "neural network",
@@ -1580,6 +1581,9 @@ def _download_video_query_candidate_asset(
             "--no-playlist",
             "--quiet",
             "--no-warnings",
+            "--socket-timeout", "20",
+            "--retries", "1",
+            "--fragment-retries", "1",
             "--max-filesize", f"{int(max_mb)}M",
             "-o", str(tmp_template),
             url,
@@ -1628,6 +1632,8 @@ def _materialize_video_query_assets(
 ) -> list[MaterialAsset]:
     materialized: list[MaterialAsset] = []
     used_urls: set[str] = set()
+    attempts = 0
+    max_attempts = max_downloads + 3
     for query_asset in video_query_assets:
         if len(materialized) >= max_downloads:
             break
@@ -1643,6 +1649,9 @@ def _materialize_video_query_assets(
             if not url or url.lower() in used_urls:
                 continue
             used_urls.add(url.lower())
+            attempts += 1
+            if attempts > max_attempts:
+                break
             asset = _download_video_query_candidate_asset(
                 query,
                 candidate,
@@ -1653,6 +1662,8 @@ def _materialize_video_query_assets(
             if asset.status == "ready":
                 materialized.append(asset)
                 break
+        if attempts > max_attempts:
+            break
     return materialized
 
 

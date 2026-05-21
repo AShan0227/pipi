@@ -31,6 +31,9 @@ def test_config_loads():
     s = Studio()
     assert s.brand_cfg.get("project") == "Pipi"
     assert s.studio_cfg.get("project") == "Pipi"
+    assert s.studio_cfg["pipeline"]["profile"] == "production"
+    assert s.studio_cfg["material_indexer"]["clip_embedding_enabled"] is False
+    assert s.studio_cfg["output"]["motion_renderer"]["provider"] == "native"
 
 
 def test_pacing_no_segments():
@@ -78,3 +81,29 @@ def test_hook_strength_penalizes_vague_openers():
     assert vague_score["score"] < 0.4
     assert "钩子太空泛" in vague_score["issues"]
     assert specific_score["score"] > vague_score["score"]
+
+
+def test_hook_strength_prefers_stake_first_hook():
+    from quality.hook_frame import hook_strength
+    from core.state import Script, Segment
+
+    generic = Script(
+        topic_id="x",
+        title="t",
+        hook="h",
+        segments=[Segment(order=1, purpose="hook", text="三条AI新闻，一个信号", estimated_duration=2.0)],
+        outro="o",
+    )
+    stake_first = Script(
+        topic_id="x",
+        title="t",
+        hook="h",
+        segments=[Segment(order=1, purpose="hook", text="3亿美元抢SDK入口！", intensity=0.92)],
+        outro="o",
+    )
+
+    generic_score = hook_strength(generic)
+    stake_score = hook_strength(stake_first)
+
+    assert "钩子太空泛" in generic_score["issues"]
+    assert stake_score["score"] > generic_score["score"]

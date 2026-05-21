@@ -43,6 +43,45 @@ def test_broll_uses_local_video_prompt_before_stock_search(tmp_path, monkeypatch
     assert shot.asset_status == "ready_local_video"
 
 
+def test_broll_does_not_loop_indexed_clip_past_action_bounds(tmp_path, monkeypatch):
+    local_video = tmp_path / "clip.webm"
+    local_video.write_bytes(b"video")
+    out_path = tmp_path / "out.mp4"
+
+    def fake_run(cmd, *args, **kwargs):
+        assert "-t" in cmd
+        assert cmd[cmd.index("-t") + 1] == "2.00"
+        out_path.write_bytes(b"mp4")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(broll.subprocess, "run", fake_run)
+
+    state = PipiState(
+        config={},
+        storyboard=Storyboard(script_id="script_1", resolution=(1080, 1920), fps=30, shots=[]),
+    )
+    shot = Shot(
+        segment_id="seg_1",
+        order=1,
+        duration=6,
+        visual_engine="broll",
+        visual_prompt=json.dumps(
+            {
+                "kind": "semantic_clip",
+                "local_path": str(local_video),
+                "start_seconds": 10.0,
+                "end_seconds": 12.0,
+                "action_unit_id": "clip:10:12:au:scene_0",
+                "complete_action": True,
+            }
+        ),
+    )
+
+    broll.render(shot, str(out_path), state)
+
+    assert shot.asset_status == "ready_local_video"
+
+
 def test_broll_uses_layout_safe_material_stage_for_pipi_frame():
     state = PipiState(
         config={
@@ -104,6 +143,78 @@ def test_broll_exports_source_audio_sidecar_for_local_video(tmp_path, monkeypatc
     assert payload["kind"] == "source_audio"
     assert payload["policy"] == "duck"
     assert payload["db_below_voice"] == 20
+
+
+def test_broll_source_audio_requires_explicit_enable(tmp_path, monkeypatch):
+    local_video = tmp_path / "clip.mp4"
+    local_video.write_bytes(b"video")
+    out_path = tmp_path / "out.mp4"
+
+    monkeypatch.setattr(broll, "_has_audio_stream", lambda path: True)
+    monkeypatch.setattr(broll.subprocess, "run", lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 0))
+
+    state = PipiState(config={})
+    shot = Shot(
+        segment_id="seg_1",
+        order=1,
+        duration=3,
+        visual_engine="broll",
+        visual_prompt=json.dumps({"kind": "open_video", "local_path": str(local_video)}),
+    )
+
+    broll.attach_source_audio(local_video, shot, str(out_path), state, duration=3)
+
+    assert shot.sfx_overlay == []
+    assert not broll._source_audio_sidecar_path(str(out_path)).exists()
+
+
+def test_broll_source_audio_policy_controls_mix_level(tmp_path, monkeypatch):
+    local_video = tmp_path / "clip.mp4"
+    local_video.write_bytes(b"video")
+    out_path = tmp_path / "out.mp4"
+
+    monkeypatch.setattr(broll, "_has_audio_stream", lambda path: True)
+
+    def fake_run(cmd, *args, **kwargs):
+        broll._source_audio_sidecar_path(str(out_path)).write_bytes(b"audio")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(broll.subprocess, "run", fake_run)
+
+    state = PipiState(
+        config={
+            "expression": {
+                "source_audio": {
+                    "enabled": True,
+                    "source_db_below_voice": 22,
+                    "nat_pop_db_below_voice": 13,
+                }
+            }
+        }
+    )
+    shot = Shot(
+        segment_id="seg_1",
+        order=1,
+        duration=3,
+        visual_engine="broll",
+        visual_prompt=json.dumps(
+            {
+                "kind": "open_video",
+                "local_path": str(local_video),
+                "material_role": "opening_hook",
+                "source_audio_policy": "nat_pop",
+                "action_unit_id": "au_1",
+            }
+        ),
+    )
+
+    broll.attach_source_audio(local_video, shot, str(out_path), state, duration=3)
+
+    payload = json.loads(shot.sfx_overlay[0])
+    assert payload["policy"] == "nat_pop"
+    assert payload["db_below_voice"] == 13
+    assert payload["material_role"] == "opening_hook"
+    assert payload["action_unit_id"] == "au_1"
 
 
 def test_broll_cover_mode_uses_fill_crop_for_squareish_media(tmp_path, monkeypatch):

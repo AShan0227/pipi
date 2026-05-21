@@ -126,6 +126,22 @@ def test_title_fitter_keeps_complete_short_summary():
     _font, lines, _line_step = layout._fit_title(title, draw, 920, 250, max_lines=4)
 
     assert "".join(lines) == title
+    assert _font.size <= 64
+    assert _line_step <= int(_font.size * 1.08)
+
+
+def test_title_fitter_splits_overwide_english_token_inside_safe_width():
+    from PIL import Image, ImageDraw
+
+    image = Image.new("RGBA", (1080, 360), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+    title = "看ClaudeCodeonyourPhone这个来源为什么重要"
+
+    font, lines, line_step = layout._fit_title(title, draw, 520, 190, max_lines=4)
+
+    assert len(lines) <= 4
+    assert len(lines) * line_step <= 190
+    assert all(layout._text_w(line, font, draw) <= 520 for line in lines)
 
 
 def test_segment_title_timeline_switches_bottom_title_by_voice_segments():
@@ -197,6 +213,16 @@ def test_layout_defaults_to_static_whole_video_title(tmp_path: Path):
     )
 
     assert layout.layout_config(state).get("dynamic_segment_title") is None
+
+
+def test_main_window_filter_fills_the_show_window_like_the_reference():
+    rects = {"main_w": 988, "main_h": 1064}
+
+    vf = layout._main_window_filter(rects)
+
+    assert "force_original_aspect_ratio=increase" in vf
+    assert "crop=988:1064" in vf
+    assert "split=2" not in vf
 
 
 def test_segment_title_compresses_source_sentence_into_hook():

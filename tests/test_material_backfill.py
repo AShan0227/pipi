@@ -156,12 +156,16 @@ def test_material_backfill_query_rows_strip_visual_directives():
             "search_queries": [
                 "438 论文标题放大 旁边出现一个文档被撕裂的动画 一篇论文揭示 在委托任务时会主动篡改合同条款",
                 "仪表盘 0 87 然后出现 警告和 4",
+                "AI",
+                "artificial intelligence",
                 "OncoAgent oncology clinical decision paper",
             ]
         }
     )
 
     assert any(row.startswith("OncoAgent oncology clinical decision paper") for row in rows)
+    assert "AI" not in rows
+    assert "artificial intelligence" not in rows
     joined = " ".join(rows)
     assert "旁边出现" not in joined
     assert "动画" not in joined

@@ -74,3 +74,62 @@ def test_editor_outputs_timestamped_video_and_final_alias(tmp_path, monkeypatch)
     assert (run_dir / "PIPI_20260511_213045.mp4").exists()
     assert (run_dir / "final.mp4").exists()
     assert updated.decisions[-1].chosen["compat_video_path"] == str(run_dir / "final.mp4")
+
+
+def test_pre_render_audit_reports_transition_metadata_without_consuming_it(tmp_path):
+    asset = tmp_path / "shot.mp4"
+    asset.write_bytes(b"video")
+    state = PipiState(
+        storyboard=Storyboard(
+            script_id="script",
+            shots=[
+                Shot(
+                    shot_id="shot_1",
+                    segment_id="seg_1",
+                    order=1,
+                    duration=2,
+                    visual_engine="broll",
+                    asset_path=str(asset),
+                    asset_status="ready_local_video",
+                    transition_in="fade",
+                    transition_out="match_cut",
+                    motion_spec={"visual_spec": "pipi.motion.v1"},
+                )
+            ],
+        )
+    )
+
+    report = editor._pre_render_audit(state)
+
+    assert report["transition_metadata_consumed"] is False
+    assert report["timeline_transition_mode"] == "hard_concat"
+    assert report["motion_spec_shots"] == 1
+    assert any(dec.decision_type == "pre_render_material_transition_audit" for dec in state.decisions)
+
+
+def test_pre_render_audit_marks_transition_metadata_consumed_when_enabled(tmp_path):
+    asset = tmp_path / "shot.mp4"
+    asset.write_bytes(b"video")
+    state = PipiState(
+        config={"output": {"timeline_transitions": {"enabled": True}}},
+        storyboard=Storyboard(
+            script_id="script",
+            shots=[
+                Shot(
+                    shot_id="shot_1",
+                    segment_id="seg_1",
+                    order=1,
+                    duration=2,
+                    visual_engine="screenshot",
+                    asset_path=str(asset),
+                    asset_status="ready",
+                    transition_in="fade",
+                )
+            ],
+        ),
+    )
+
+    report = editor._pre_render_audit(state)
+
+    assert report["transition_metadata_consumed"] is True
+    assert report["timeline_transition_mode"] == "fade_handles"

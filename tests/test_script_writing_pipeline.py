@@ -59,6 +59,38 @@ def test_screenwriter_selects_specific_hook_over_vague_candidate():
     assert len(scored) == 2
 
 
+def test_material_contract_preserves_video_clip_time_bounds(tmp_path):
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"video")
+    clip = MaterialAsset(
+        kind="video_clip",
+        provider="source:indexed",
+        source_url="https://example.com/video",
+        title="DeepSeek V4 scene",
+        purpose="DeepSeek V4 open model benchmark",
+        local_path=str(video),
+        status="ready",
+        metadata={
+            "clip_key": "mat_video:7.00:12.00",
+            "parent_asset_id": "mat_video",
+            "start_seconds": 7.0,
+            "end_seconds": 12.0,
+            "source_scene_key": "mat_video:scene:1",
+            "source_scene_index": 1,
+            "scene_detector": "pyscenedetect_content",
+        },
+    )
+    state = PipiState(material_pack=MaterialPack(topic_id="topic", assets=[clip]))
+
+    contract = material_contract(state)
+    unit = contract["units"][0]
+
+    assert unit["clip_key"] == "mat_video:7.00:12.00"
+    assert unit["start_seconds"] == 7.0
+    assert unit["end_seconds"] == 12.0
+    assert unit["source_scene_key"] == "mat_video:scene:1"
+
+
 def test_material_contract_exposes_ready_visual_units(tmp_path):
     shot = tmp_path / "source.png"
     shot.write_bytes(b"png")
@@ -142,6 +174,39 @@ def test_material_contract_enriches_screenshot_with_article_title(tmp_path):
 
     assert contract["units"][0]["title"] == "Anthropic growing 10x/year"
     assert "Anthropic" in contract["units"][0]["support_text"]
+
+
+def test_material_contract_uses_purpose_when_screenshot_title_is_generic_host(tmp_path):
+    shot = tmp_path / "youtube.png"
+    shot.write_bytes(b"png")
+    state = PipiState(
+        material_pack=MaterialPack(
+            topic_id="topic",
+            assets=[
+                MaterialAsset(
+                    kind="article",
+                    title="youtube.com",
+                    source_url="https://www.youtube.com/watch?v=abc",
+                    status="skipped",
+                    description="视频平台页面不做正文抓取",
+                ),
+                MaterialAsset(
+                    kind="web_screenshot",
+                    title="youtube.com",
+                    source_url="https://www.youtube.com/watch?v=abc",
+                    local_path=str(shot),
+                    status="ready",
+                    purpose="OpenAI's ChatGPT 5.5 Instant: The Good, The Bad And The Insane",
+                    description="OpenAI's ChatGPT 5.5 Instant: The Good, The Bad And The Insane",
+                ),
+            ],
+        ),
+    )
+
+    contract = material_contract(state)
+
+    assert contract["units"][0]["title"].startswith("OpenAI")
+    assert "youtube.com" not in contract["units"][0]["title"]
 
 
 def test_bind_specific_fact_prefers_source_screenshot_over_generic_broll(tmp_path):
@@ -313,6 +378,16 @@ def test_script_editor_polishes_bad_phrases_and_replaces_empty_hook():
     assert "replaced_vague_hook" in issues
 
 
+def test_script_editor_removes_repeated_real_source_leadins():
+    cleaned = script_editor._clean_text(
+        "先看真实来源：GPT 5.5 Arrives，DeepSeek V4 Drops，and the Compute War Intensifies"
+    )
+
+    assert "先看真实来源" not in cleaned
+    assert "看这条真实来源" not in cleaned
+    assert cleaned
+
+
 def test_hook_engineer_clean_text_removes_bad_punctuation_after_edits():
     assert _clean_hook_text("记住，。据悉反正差不多。") == ""
 
@@ -374,7 +449,8 @@ def test_script_editor_preserves_english_spaces_and_repairs_source_titles():
         "先看这条真实来源：[AINews]Anthropicgrowing10x/yearwhileeveryoneelseislayingoff10oftheirworkforce"
     )
 
-    assert text == "先看这条真实来源，Anthropic在高增长，其他公司却在裁员"
+    assert text == "Anthropic在高增长，其他公司却在裁员"
+    assert "先看这条真实来源" not in text
     assert "Anthropicgrowing" not in text
     assert "yearwhile" not in text
 

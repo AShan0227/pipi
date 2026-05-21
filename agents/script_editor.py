@@ -6,8 +6,11 @@ import re
 from copy import deepcopy
 
 from agents._helpers import call_llm_json, load_prompt, render_brand_block
+from core.english_spacing import ENGLISH_SPACING_HINTS, repair_english_spacing
+from core.language import language_instruction
 from core.material_contract import bind_script_to_material
 from core.quality_guards import enforce_script_guards, shorten_hook_text
+from core.script_language import enforce_script_content_language
 from core.state import PipiState, Script, Segment, Speaker
 
 
@@ -26,27 +29,15 @@ BAD_PHRASES = [
     "等等，我记得是GPT-5.1？",
 ]
 
-RUN_TOGETHER_ENGLISH_HINTS = [
-    "Anthropic", "OpenAI", "DeepSeek", "Claude", "Gemini", "Google", "Meta",
-    "Microsoft", "Amazon", "Nvidia", "GPT", "growing", "growth",
-    "revenue", "while", "everyone", "else", "is", "laying", "off", "their",
-    "workforce", "year", "month", "model", "models", "agent", "agents",
-    "safety", "trust",
-]
+SOURCE_LEADIN_RE = re.compile(
+    r"(?:先看(?:这条)?真实来源|看(?:这条)?真实来源|证据在这里|先看来源|看来源)"
+)
+
+RUN_TOGETHER_ENGLISH_HINTS = ENGLISH_SPACING_HINTS
 
 
 def _repair_run_together_english(text: str) -> str:
-    def repair(match: re.Match[str]) -> str:
-        token = match.group(0)
-        spaced = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", token)
-        spaced = re.sub(r"(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])", " ", spaced)
-        for hint in sorted(RUN_TOGETHER_ENGLISH_HINTS, key=len, reverse=True):
-            spaced = re.sub(f"(?i)({re.escape(hint)})", r" \1 ", spaced)
-        spaced = re.sub(r"\s+", " ", spaced).strip()
-        spaced = re.sub(r"\b(\d+)\s+x\b", r"\1x", spaced, flags=re.I)
-        return spaced if " " in spaced else token
-
-    return re.sub(r"[A-Za-z][A-Za-z0-9.+-]{17,}", repair, text)
+    return repair_english_spacing(text)
 
 
 def _normalize_speech_spaces(text: str) -> str:
@@ -81,17 +72,42 @@ def _source_title_takeaway(title: str) -> str:
 
 
 def _localize_source_title_caption(text: str) -> str:
-    match = re.search(r"(先看这条真实来源|看这条真实来源|证据在这里)[：:]\s*(.+)$", text)
+    match = re.search(rf"(?:^|[，。！？；;]\s*)({SOURCE_LEADIN_RE.pattern})[：:\s]*(.+)$", text)
     if not match:
-        return text
+        return SOURCE_LEADIN_RE.sub("这条来源", text)
     title = match.group(2).strip()
-    if len(title) < 18 or _ascii_ratio(title) < 0.55:
-        return text
-    return f"{match.group(1)}，{_source_title_takeaway(title)}"
+    if len(title) >= 18 and _ascii_ratio(title) >= 0.55:
+        return _source_title_takeaway(title)
+    return title or "这条来源给了关键背景"
+
+
+def _remove_internal_pipeline_terms(text: str) -> str:
+    cleaned = str(text or "")
+    replacements = {
+        "视频平台页面不做正文抓取；交给 video_query/source video 流程处理": "视频讨论热度已经起来",
+        "视频平台页面不做正文抓取；交给 video_query 流程处理": "视频讨论热度已经起来",
+        "交给 video_query/source video 流程处理": "可以从公开视频线索继续追",
+        "video_query": "公开视频线索",
+        "source video": "来源视频",
+        "material_id": "素材",
+        "素材缺口": "背景信息",
+        "资料缺口": "背景信息",
+        "二次补抓": "继续补证据",
+        "导演重排": "重新组织画面",
+        "转场补位": "节奏过渡",
+        "正文太短保留为截图候选": "这条来源适合截图展示",
+        "保留为截图候选": "适合截图展示",
+    }
+    for old, new in replacements.items():
+        cleaned = cleaned.replace(old, new)
+    cleaned = re.sub(r"\b(?:candidate|query|local_path|clip_key|parent_key)\b\s*[:：=]?\s*", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"素材=[A-Za-z0-9_.:-]+", "素材", cleaned)
+    cleaned = re.sub(r"素材[_=-][A-Za-z0-9_.:-]+", "素材", cleaned)
+    return cleaned
 
 
 def _clean_text(text: str) -> str:
-    cleaned = str(text or "")
+    cleaned = _remove_internal_pipeline_terms(str(text or ""))
     replacements = {
         "，。": "。",
         "。。": "。",
@@ -112,6 +128,8 @@ def _clean_text(text: str) -> str:
     cleaned = _repair_run_together_english(cleaned)
     cleaned = _normalize_speech_spaces(cleaned)
     cleaned = _localize_source_title_caption(cleaned)
+    cleaned = re.sub(r"(?:这条来源[，,：:\s]*){2,}", "这条来源：", cleaned)
+    cleaned = _remove_internal_pipeline_terms(cleaned)
     cleaned = re.sub(r"([。！？]){2,}", r"\1", cleaned)
     cleaned = cleaned.strip(" ，。；;")
     return cleaned
@@ -235,6 +253,9 @@ def run(state: PipiState) -> PipiState:
 ## 研究包核心事实
 {json.dumps((state.research_pack.facts if state.research_pack else [])[:8], ensure_ascii=False, indent=2)}
 
+## 语言要求
+{language_instruction(state)}
+
 请输出严格 JSON。
 """
 
@@ -250,7 +271,14 @@ def run(state: PipiState) -> PipiState:
     edited = _apply_editor_data(script, data if isinstance(data, dict) else {})
     edited, deterministic_issues = _deterministic_polish(edited, state.script_plan)
     edited = enforce_script_guards(edited, state.dialogue_mode, state.target_length_seconds)
+    edited = enforce_script_content_language(edited, state)
     edited, material_report = bind_script_to_material(edited, state)
+    for seg in edited.segments:
+        seg.text = _clean_text(seg.text)
+    edited.title = _clean_text(edited.title)[:60]
+    edited.hook = shorten_hook_text(_clean_text(edited.hook or (edited.segments[0].text if edited.segments else "")))
+    edited.outro = _clean_text(edited.outro)
+    edited = enforce_script_content_language(edited, state)
 
     report = {
         "llm_summary": data.get("summary", "") if isinstance(data, dict) else "",

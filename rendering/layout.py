@@ -87,6 +87,16 @@ def _probe_video_duration(path: Path) -> float | None:
     return duration if duration > 0 else None
 
 
+def _main_window_filter(rects: dict[str, int]) -> str:
+    """Fill the show window with the already layout-safe 9:16 edit."""
+    main_w = rects["main_w"]
+    main_h = rects["main_h"]
+    return (
+        f"[0:v]scale={main_w}:{main_h}:force_original_aspect_ratio=increase,"
+        f"crop={main_w}:{main_h},setsar=1[main]"
+    )
+
+
 def _clean_title_text(text: object) -> str:
     out = re.sub(r"https?://\S+", "", str(text or ""))
     out = re.sub(r"<[^>]+>", "", out)
@@ -245,17 +255,57 @@ def _draw_logo(draw: ImageDraw.ImageDraw, state: PipiState, width: int, *, y: in
     draw.text((x, y), label, font=font, fill=(*text, 255))
 
 
+def _ellipsize_to_width(text: str, font, width: int, draw: ImageDraw.ImageDraw) -> str:
+    if _text_w(text, font, draw) <= width:
+        return text
+    suffix = "..."
+    out = text
+    while out and _text_w(out + suffix, font, draw) > width:
+        out = out[:-1]
+    return (out + suffix) if out else suffix
+
+
+def _title_runs(line: str) -> list[tuple[str, bool]]:
+    runs: list[tuple[str, bool]] = []
+    for part in re.findall(r"[A-Za-z0-9$%.,:/+\\-]+|[^A-Za-z0-9$%.,:/+\\-]+", line):
+        if part:
+            runs.append((part, bool(re.fullmatch(r"[A-Za-z0-9$%.,:/+\\-]+", part))))
+    return runs or [(line, False)]
+
+
+def _draw_title_line(
+    draw: ImageDraw.ImageDraw,
+    xy: tuple[int, int],
+    line: str,
+    *,
+    font,
+    fill: tuple[int, int, int, int],
+) -> None:
+    """Draw mixed Chinese/English title text with a shared visual baseline."""
+    x, y = xy
+    ascii_offset = max(1, int(font.size * 0.055))
+    for text, is_ascii in _title_runs(line):
+        draw.text((x, y + (ascii_offset if is_ascii else 0)), text, font=font, fill=fill)
+        x += _text_w(text, font, draw)
+
+
 def _fit_title(title: str, draw: ImageDraw.ImageDraw, width: int, height: int, *, max_lines: int = 4):
     title = _clean_title_text(title)
-    for size in (78, 74, 70, 66, 62, 58, 54, 50, 46, 42):
+    for size in (64, 60, 56, 52, 48, 44, 40, 36, 34):
         font = _load_font(size)
         lines = [_clean_title_text(line) for line in _wrap_text(title, font, width, draw)]
-        line_step = int(size * 1.14)
-        if len(lines) <= max_lines and len(lines) * line_step <= height - 22:
+        line_step = int(size * 1.04)
+        widths_ok = all(_text_w(line, font, draw) <= width for line in lines)
+        if widths_ok and len(lines) <= max_lines and len(lines) * line_step <= height - 22:
             return font, lines, line_step
-    font = _load_font(42)
+    font = _load_font(34)
     lines = [_clean_title_text(line) for line in _wrap_text(title, font, width, draw)]
-    return font, lines, int(42 * 1.14)
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        lines[-1] = _ellipsize_to_width(lines[-1], font, width, draw)
+    else:
+        lines = [_ellipsize_to_width(line, font, width, draw) for line in lines]
+    return font, lines, int(34 * 1.04)
 
 
 def _draw_title_block(
@@ -276,14 +326,14 @@ def _draw_title_block(
     title = title or _best_title(state)
 
     font, lines, line_step = _fit_title(title, draw, width, height, max_lines=4)
-    line_step = max(50, line_step)
+    line_step = max(int(font.size * 1.02), line_step)
     cur_y = y
     accents = [teal, green, teal]
     for idx, line in enumerate(lines):
         line_w = _text_w(line, font, draw)
-        bar_y = cur_y + int(font.size * 0.74)
-        draw.rectangle((x + 2, bar_y, x + min(line_w + 28, width), bar_y + 13), fill=(*accents[idx % len(accents)], 220))
-        draw.text((x, cur_y), line, font=font, fill=(*text, 255))
+        bar_y = cur_y + int(font.size * 0.86)
+        draw.rectangle((x + 2, bar_y, x + min(line_w + 22, width), bar_y + 8), fill=(*accents[idx % len(accents)], 205))
+        _draw_title_line(draw, (x, cur_y), line, font=font, fill=(*text, 255))
         cur_y += line_step
 
 
@@ -530,8 +580,7 @@ def apply_editorial_layout(in_path: Path, out_path: Path, state: PipiState) -> b
     bg_color = _ffmpeg_color(str(cfg.get("background", "#08090D")))
     filter_complex = (
         f"color=c={bg_color}:s={width}x{height}:r={fps}:d={duration:.3f}[bg];"
-        f"[0:v]scale={rects['main_w']}:{rects['main_h']}:force_original_aspect_ratio=increase,"
-        f"crop={rects['main_w']}:{rects['main_h']},setsar=1[main];"
+        f"{_main_window_filter(rects)};"
         f"[bg][main]overlay={rects['main_x']}:{rects['main_y']}:shortest=1[base];"
         f"[1:v]scale={width}:{height},format=rgba[ui];"
         f"[base][ui]overlay=0:0:shortest=1[vui]"

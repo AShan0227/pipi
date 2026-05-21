@@ -36,6 +36,7 @@ dependencies = [
     "matplotlib>=3.9",
     "playwright>=1.48",
     "faster-whisper>=1.0",
+    "wordninja>=2.0",
 ]
 
 [project.optional-dependencies]
@@ -45,6 +46,11 @@ clip = [
     "chromadb>=0.5",
 ]
 whisper = [
+    "stable-ts>=2.19",
+    "whisperx>=3.1",
+]
+subtitle-refine = [
+    "stable-ts>=2.19",
     "whisperx>=3.1",
 ]
 voice = [

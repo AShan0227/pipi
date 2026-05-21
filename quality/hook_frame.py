@@ -13,6 +13,8 @@ _VAGUE_HOOKS = {
     "表面看那天是",
     "表面看那天是：",
     "表面看那天是，",
+    "先看真实来源",
+    "三条AI新闻一个信号",
     "所以问题来了",
     "我的判断",
 }
@@ -29,6 +31,26 @@ _TENSION_WORDS = (
     "抢",
     "暴涨",
     "裁员",
+    "信任",
+    "可靠",
+    "入口",
+    "客户",
+    "营收",
+    "财报",
+    "供应商",
+    "开发者",
+    "SDK",
+)
+_STAKE_WORDS = (
+    "钱",
+    "美元",
+    "客户",
+    "入口",
+    "营收",
+    "财报",
+    "开发者",
+    "供应商",
+    "算力",
     "信任",
     "可靠",
 )
@@ -74,10 +96,13 @@ def hook_strength(script: Script) -> dict:
     if compact in _VAGUE_HOOKS or len(compact) < 5:
         issues.append("钩子太空泛")
         score *= 0.45
+    if not any(word in text for word in _STAKE_WORDS) and not re.search(r"\d|[$￥]", text):
+        issues.append("缺少利害关系")
+        score *= 0.86
     if not any(w in text for w in _TENSION_WORDS) and "？" not in text and "?" not in text:
         issues.append("缺少反差/冲突/提问")
         score *= 0.82
-    if not re.search(r"\d|[A-Za-z][A-Za-z0-9-]{2,}|AI|模型|公司|论文|视频|产品|榜", text):
+    if not re.search(r"\d|[A-Za-z][A-Za-z0-9-]{2,}|AI|模型|公司|论文|视频|产品|榜|入口|客户|营收", text):
         issues.append("缺少具体对象")
         score *= 0.84
 

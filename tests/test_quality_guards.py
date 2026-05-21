@@ -7,8 +7,11 @@ from core.quality_guards import (
     enforce_script_guards,
     enforce_storyboard_guards,
     ensure_research_visual_assets,
+    looks_truncated_script_text,
+    repair_truncated_script_text,
     shorten_hook_text,
 )
+from core.script_language import normalize_english_script_text
 from core.state import ResearchPack, Script, Segment, Shot, SourceItem, Speaker, Storyboard, Topic, TopicScore
 from core.visual_spec import parse_visual_spec
 from agents.researcher import _dict_items, _string_items
@@ -132,6 +135,37 @@ def test_clean_script_text_removes_broken_punctuation_and_trailing_fragments():
     assert clean_script_text("前面是完整判断。但财报上。") == "前面是完整判断"
     assert clean_script_text("机会在那里，。") == "机会在那里"
     assert "反正某个版本" not in clean_script_text("GPT-5.5发布——等等，我记得是GPT-5.1？反正某个版本")
+
+
+def test_clean_script_text_preserves_english_spaces_and_repairs_half_tokens():
+    assert clean_script_text("GPT 5.5 Arrives, DeepSeek V4 Drops") == "GPT 5.5 Arrives, DeepSeek V4 Drops"
+    assert clean_script_text("一个标题叫TheAnthropicSituationisINSANE") == "一个标题叫The Anthropic Situation is INSANE"
+    assert clean_script_text("再看模型层。社区视频把GPT5.5、DeepSeekV4和Comput") == "再看模型层。社区视频把GPT 5.5、DeepSeek V4和Compute War"
+    assert clean_script_text("这条英文来源给了关键背") == "这条英文来源给了关键背景"
+    assert clean_script_text("但胜负手已经不只是谁聪") == "但胜负手已经不只是谁聪明"
+
+
+def test_clean_script_text_repairs_english_only_spacing_without_chinese_punctuation():
+    assert clean_script_text("Google Deep Mind Safety Researchasksasharpquestion") == "Google Deep Mind Safety Research asks a sharp question"
+    assert clean_script_text("Chain-of-Thoughtmonitoringmeansreadingthe model") == "Chain-of-Thought monitoring means reading the model"
+    assert clean_script_text("Research is pointingataveryspecificfailuremode") == "Research is pointing at a very specific failure mode"
+
+
+def test_normalize_english_script_text_removes_chinese_fallback_and_glued_words():
+    text = "这条英文来源给了关键背景。Hereisthemissingcontext:thisis not aboutonescarydemo."
+
+    assert normalize_english_script_text(text) == "This English source adds key context. Here is the missing context: this is not about one scary demo"
+    assert normalize_english_script_text("The paper isfrom Google DeepMind safety research ers") == "The paper is from Google DeepMind safety researchers"
+    assert normalize_english_script_text("OpenAI made a similar war ning") == "OpenAI made a similar warning"
+    assert normalize_english_script_text("It is about w") == "It is about"
+    assert normalize_english_script_text("No, this does not meane very demo is production ready. Butit") == "No, this does not mean every demo is production ready. But it"
+
+
+def test_truncated_script_detector_rejects_half_token_hook_edits():
+    assert looks_truncated_script_text("2026年5月9日，表面上大家在刷GPT5.5、DeepSeekV4、Anthr")
+    assert looks_truncated_script_text("这条英文来源给了关键背")
+    assert not looks_truncated_script_text("DeepSeek V4 Drops")
+    assert repair_truncated_script_text("ClaudeCodeonyourPhone") == "Claude Code on your Phone"
 
 
 def test_clean_script_text_removes_fetch_errors_from_public_copy():
@@ -387,10 +421,16 @@ def test_storyboard_guards_demote_text_impact_cards_to_no_text_visuals():
     assert all("no text" in shot.visual_prompt for shot in guarded.shots)
 
 
-def test_english_hook_gets_short_chinese_fallback():
+def test_english_hook_preserves_short_first_clause():
     hook = shorten_hook_text("Agents can now create Cloudflare accounts, buy domains, and deploy")
 
-    assert hook == "AI开始自己办事了！"
+    assert hook == "Agents can now create Cloudflare accounts!"
+
+
+def test_english_hook_does_not_end_on_stopword():
+    hook = shorten_hook_text("A model can get better at hiding its reasoning")
+
+    assert hook == "A model can get better!"
 
 
 def test_chinese_hook_prefers_first_clause_for_three_second_overlay():
@@ -408,13 +448,25 @@ def test_hook_rewriter_removes_date_prefix_and_keeps_real_conflict():
 def test_hook_rewriter_rejects_half_sentence_hook_fragments():
     hook = shorten_hook_text("真正吓人的不是")
 
-    assert hook == "别只看热闹！"
+    assert hook == "别被标题骗了！"
 
 
 def test_hook_rewriter_turns_growth_and_layoffs_into_pattern_interrupt():
     hook = shorten_hook_text("一边 10x 增长，一边 10%+ 裁员，AI行业正在分裂")
 
     assert hook == "AI一边暴涨一边裁员？"
+
+
+def test_hook_rewriter_turns_sdk_story_into_stake_first_hook():
+    hook = shorten_hook_text("3亿美元买 SDK：AI战争开始抢开发者入口")
+
+    assert hook == "3亿美元抢SDK入口！"
+
+
+def test_hook_rewriter_rejects_process_phrase_as_hook():
+    hook = shorten_hook_text("先看真实来源")
+
+    assert hook == "别被标题骗了！"
 
 
 def test_storyboard_guards_replace_long_english_hook_overlay():

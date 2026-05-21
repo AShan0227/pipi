@@ -65,6 +65,56 @@ def _media_duration(path: Path) -> float:
         return 0.0
 
 
+def timeline_transition_config(state: PipiState | None) -> dict:
+    output_cfg = ((state.config or {}).get("output", {}) if state and state.config else {}) or {}
+    cfg = dict(output_cfg.get("timeline_transitions") or {})
+    cfg.setdefault("enabled", False)
+    cfg.setdefault("mode", "fade_handles")
+    cfg.setdefault("duration_seconds", 0.12)
+    cfg.setdefault("apply_to_engines", ["broll", "clip_search", "screenshot", "screen_capture", "code_video"])
+    return cfg
+
+
+def timeline_transitions_enabled(state: PipiState | None) -> bool:
+    cfg = timeline_transition_config(state)
+    return bool(cfg.get("enabled", False)) and str(cfg.get("mode", "fade_handles")) != "hard_cut"
+
+
+def _transition_engine_set(value: object) -> set[str]:
+    if isinstance(value, (list, tuple, set)):
+        return {str(item).strip() for item in value if str(item).strip()}
+    if isinstance(value, str):
+        return {item.strip() for item in value.split(",") if item.strip()}
+    return set()
+
+
+def _timeline_transition_filter(base_filter: str, *, shot, state: PipiState | None, duration: float) -> str:
+    """Consume transition_in/out without changing total duration.
+
+    We intentionally start with fade handles instead of overlapping xfade so
+    narration/subtitle timing remains locked to the segment timeline.
+    """
+    if not shot or not timeline_transitions_enabled(state) or duration <= 0.35:
+        return base_filter
+    cfg = timeline_transition_config(state)
+    engines = _transition_engine_set(cfg.get("apply_to_engines"))
+    if engines and str(getattr(shot, "visual_engine", "") or "") not in engines:
+        return base_filter
+    try:
+        fade = float(cfg.get("duration_seconds", 0.12))
+    except Exception:
+        fade = 0.12
+    fade = max(0.04, min(0.24, fade, duration / 5))
+    filters = [base_filter]
+    transition_in = str(getattr(shot, "transition_in", "") or "").lower()
+    transition_out = str(getattr(shot, "transition_out", "") or "").lower()
+    if transition_in in {"fade", "slide", "wipe", "zoom"}:
+        filters.append(f"fade=t=in:st=0:d={fade:.3f}")
+    if transition_out in {"fade", "slide", "wipe", "zoom"}:
+        filters.append(f"fade=t=out:st={max(0.0, duration - fade):.3f}:d={fade:.3f}")
+    return ",".join(filters)
+
+
 def _adjust_clip(
     in_path: str,
     target_duration: float,
@@ -88,6 +138,7 @@ def _adjust_clip(
     else:
         vf = f"fps={fps},setsar=1"
     vf = montage_video_filter(vf, shot=shot, state=state, duration=target_duration)
+    vf = _timeline_transition_filter(vf, shot=shot, state=state, duration=target_duration)
 
     cmd = [
         "ffmpeg", "-y",
@@ -191,7 +242,7 @@ def _silence(duration: float, out_path: str) -> str:
     return out_path
 
 
-def _source_audio_from_shot(shot) -> tuple[str | None, float | None]:
+def _source_audio_from_shot(shot) -> tuple[str | None, float | None, str | None]:
     for item in getattr(shot, "sfx_overlay", []) or []:
         if not isinstance(item, str):
             continue
@@ -208,22 +259,45 @@ def _source_audio_from_shot(shot) -> tuple[str | None, float | None]:
             db_below = float(payload.get("db_below_voice"))
         except Exception:
             db_below = None
-        return path, db_below
-    return None, None
+        policy = str(payload.get("policy") or "")
+        return path, db_below, policy
+    return None, None, None
 
 
-def _adjust_audio_clip(in_path: str, target_duration: float, out_path: str) -> str:
+def _adjust_audio_clip(
+    in_path: str,
+    target_duration: float,
+    out_path: str,
+    *,
+    db_below_voice: float | None = None,
+    policy: str | None = None,
+) -> str:
     """Trim or pad a source-audio stem to the final shot duration."""
+    normalized_policy = str(policy or "duck").strip().lower()
+    fade_in = 0.18
+    fade_out = 0.26
+    if normalized_policy == "ambience_under":
+        fade_in, fade_out = 0.45, 0.55
+    elif normalized_policy == "nat_pop":
+        fade_in, fade_out = 0.06, 0.18
+    elif normalized_policy in {"sot_quote", "voice_under", "feature"}:
+        fade_in, fade_out = 0.10, 0.20
+    fade_in = max(0.02, min(fade_in, target_duration / 4))
+    fade_out = max(0.02, min(fade_out, target_duration / 4))
+    filters = [
+        "apad",
+        f"atrim=duration={target_duration:.3f}",
+        "asetpts=PTS-STARTPTS",
+        f"afade=t=in:d={fade_in:.3f}",
+        f"afade=t=out:st={max(0.0, target_duration - fade_out):.3f}:d={fade_out:.3f}",
+    ]
+    if db_below_voice is not None:
+        filters.append(f"volume={-max(0.0, float(db_below_voice)):.2f}dB")
     cmd = [
         "ffmpeg", "-y",
         "-i", in_path,
         "-t", f"{target_duration:.3f}",
-        "-af",
-        (
-            "apad,"
-            f"atrim=duration={target_duration:.3f},"
-            "asetpts=PTS-STARTPTS"
-        ),
+        "-af", ",".join(filters),
         "-c:a", "aac",
         "-b:a", "128k",
         out_path,
@@ -329,11 +403,11 @@ def compose_video(state: PipiState, out_path: Path) -> RenderOutput:
             )
             per_shot.append(str(adjusted))
 
-            source_path, db_below = _source_audio_from_shot(sh)
+            source_path, db_below, policy = _source_audio_from_shot(sh)
             source_part = work_dir / f"srcaud_{sh.shot_id}.m4a"
             if source_path:
                 try:
-                    _adjust_audio_clip(source_path, target, str(source_part))
+                    _adjust_audio_clip(source_path, target, str(source_part), db_below_voice=db_below, policy=policy)
                     has_source_audio = True
                     if db_below is not None:
                         source_audio_db_values.append(db_below)
@@ -395,11 +469,9 @@ def compose_video(state: PipiState, out_path: Path) -> RenderOutput:
     final_audio = work_dir / "final_audio.m4a"
     if concat_source_audio and concat_source_audio.exists():
         try:
-            source_db = min(source_audio_db_values) if source_audio_db_values else float(
-                state.config.get("expression", {}).get("source_audio", {}).get("source_db_below_voice", 22)
-            )
+            source_db = 0.0
         except Exception:
-            source_db = 22.0
+            source_db = 0.0
         mix_voice_bgm_and_source(
             str(concat_voice),
             bgm_path if bgm_path and Path(bgm_path).exists() else None,

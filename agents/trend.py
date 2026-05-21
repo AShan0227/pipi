@@ -35,6 +35,93 @@ def _wants_daily_digest(text: str | None) -> bool:
     return bool(re.search(r"(大事|汇总|盘点|当日|当天|昨日|昨天|\b\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\b|(?<!\d)\d{4}(?!\d))", text))
 
 
+_BRIEF_DOMAIN_TERMS = [
+    (
+        ("医疗", "医院", "监管", "隐私", "合规", "medical", "health", "clinical", "hospital", "fda", "who"),
+        {
+            "医疗", "医院", "临床", "患者", "医生", "隐私", "合规", "监管", "责任", "fda", "who",
+            "medical", "health", "clinical", "hospital", "privacy", "compliance", "regulation",
+            "hipaa", "med-palm", "healthcare",
+        },
+    ),
+    (
+        ("视频生成", "创作者", "剪辑", "素材版权", "多模态创作", "video generation", "creator", "editing"),
+        {
+            "视频", "生成", "创作者", "剪辑", "素材", "版权", "多模态", "工作流", "sora", "veo",
+            "runway", "pika", "kling", "vidu", "hailuo", "seedance", "video", "creator",
+            "editing", "generation", "multimodal", "copyright",
+        },
+    ),
+    (
+        ("编程", "开发者", "代码助手", "sdk", "codex", "claude code", "developer", "coding"),
+        {
+            "编程", "开发者", "代码", "助手", "入口", "sdk", "api", "codex", "claude code",
+            "github", "git", "developer", "coding", "software", "agent", "ide",
+        },
+    ),
+    (
+        ("开源", "算力", "商业化", "企业客户", "收入", "gpu", "revenue", "enterprise", "commercial"),
+        {
+            "开源", "模型", "算力", "商业化", "企业", "客户", "收入", "营收", "财报", "gpu",
+            "nvidia", "github", "stars", "open-source", "open source", "revenue", "enterprise",
+            "customer", "commercial", "inference",
+        },
+    ),
+]
+
+
+_BRIEF_STOPWORDS = {
+    "ai", "和", "与", "及", "的", "里", "从", "到", "最", "值得", "关注", "变化", "主题",
+    "工具", "产品", "风险", "信号", "工作流", "大事", "新闻",
+}
+
+
+def _brief_terms(text: str | None) -> set[str]:
+    if not text:
+        return set()
+    lower = text.lower()
+    terms: set[str] = set()
+    for triggers, mapped_terms in _BRIEF_DOMAIN_TERMS:
+        if any(trigger.lower() in lower for trigger in triggers):
+            terms.update(mapped_terms)
+    for token in re.findall(r"[A-Za-z][A-Za-z0-9+.-]{2,}|[\u4e00-\u9fff]{2,}", text):
+        normalized = token.lower()
+        if normalized not in _BRIEF_STOPWORDS:
+            terms.add(normalized)
+    terms.discard("ai")
+    return terms
+
+
+def _brief_relevance(item, user_brief: str | None) -> float:
+    """Score whether a source item actually matches the user's requested lane."""
+    terms = _brief_terms(user_brief)
+    if not terms:
+        return 1.0
+    title = (item.title or "").lower()
+    summary = (item.summary or "").lower()
+    url = (item.url or "").lower()
+    source = (item.source or "").lower()
+    score = 0.0
+    for term in terms:
+        needle = term.lower()
+        if needle in title:
+            score += 1.0
+        elif needle in summary:
+            score += 0.65
+        elif needle in url or needle in source:
+            score += 0.35
+    return round(min(1.0, score / 2.4), 3)
+
+
+def _apply_brief_relevance(total: float, item, user_brief: str | None) -> float:
+    relevance = _brief_relevance(item, user_brief)
+    if relevance < 0.18:
+        return min(total, 0.38)
+    if relevance < 0.35:
+        return min(total, 0.62)
+    return min(0.98, total + 0.12 * relevance)
+
+
 def _topic_keywords_from_items(items) -> list[str]:
     words: list[str] = []
     for item in items:
@@ -52,22 +139,28 @@ def _daily_digest_topic(state: PipiState) -> Topic | None:
     target = parse_target_date(state.user_brief)
     ranked = sorted(state.raw_items, key=lambda item: item_priority(item, target), reverse=True)
     picked = []
-    seen_domains: set[str] = set()
+    seen_sources: set[str] = set()
     seen_titles: set[str] = set()
+    per_source_counts: dict[str, int] = {}
     for item in ranked:
         if item_priority(item, target) <= 0:
             continue
         domain = domain_for_url(item.url) or item.source
+        source_key = f"{item.source}:{item.author or domain}"
         title_key = re.sub(r"\W+", "", item.title.lower())[:80]
         if title_key in seen_titles:
             continue
         # 汇总片需要多源，不让 GitHub repo 一把梭。
         if item.source == "github_trending" and sum(1 for it in picked if it.source == "github_trending") >= 2:
             continue
-        if domain in seen_domains and len(picked) < 4:
+        if per_source_counts.get(source_key, 0) >= 2:
+            continue
+        # YouTube 频道都挂在 youtube.com，下游应按频道作者去重，不按平台域名一刀切。
+        if item.source != "youtube" and source_key in seen_sources and len(picked) < 4:
             continue
         picked.append(item)
-        seen_domains.add(domain)
+        seen_sources.add(source_key)
+        per_source_counts[source_key] = per_source_counts.get(source_key, 0) + 1
         seen_titles.add(title_key)
         if len(picked) >= 6:
             break
@@ -227,6 +320,8 @@ scores 与输入候选同顺序、同 item_id。
         adjusted_total = max(adjusted_total, source_priority)
         if _wants_daily_digest(state.user_brief) and item.source == "github_trending":
             adjusted_total = min(adjusted_total, 0.76)
+        elif state.user_brief:
+            adjusted_total = _apply_brief_relevance(adjusted_total, item, state.user_brief)
         if authority_score(item) > 0.7:
             adjusted_total = min(0.96, adjusted_total + 0.08)
         topic_score.total = round(min(0.98, adjusted_total), 3)
@@ -266,6 +361,8 @@ scores 与输入候选同顺序、同 item_id。
             adjusted_total = max(float(topic_score.total), item_priority(item, target_date))
             if _wants_daily_digest(state.user_brief) and item.source == "github_trending":
                 adjusted_total = min(adjusted_total, 0.76)
+            elif state.user_brief:
+                adjusted_total = _apply_brief_relevance(adjusted_total, item, state.user_brief)
             topic_score.total = round(min(0.98, adjusted_total), 3)
             candidates.append(Topic(
                 title=item.title,

@@ -16,6 +16,8 @@ from typing import Any
 
 from PIL import Image, ImageFilter, ImageStat
 
+from core.action_unit_extractor import action_units_from_scenes, fixed_window_action_units
+from core.material_memory import create_material_memory_store, record_from_material_asset
 from core.state import MaterialAsset, PipiState
 from core.visual_semantics import open_clip_image_embedding
 
@@ -37,6 +39,33 @@ def _asset_index_text(asset: MaterialAsset) -> str:
         " ".join(str(v) for v in (asset.metadata or {}).values() if isinstance(v, (str, int, float))),
     ]
     return " ".join(str(p or "") for p in parts)
+
+
+def _write_material_memory(state: PipiState) -> dict[str, Any]:
+    """Persist current material pack into the long-term local material memory."""
+    if not state.material_pack:
+        return {"enabled": False, "records": 0, "reason": "no_material_pack"}
+    cfg = dict(state.config or {})
+    memory_cfg = dict(cfg.get("material_memory") or {})
+    if memory_cfg.get("enabled", True) is False:
+        return {"enabled": False, "records": 0, "reason": "disabled"}
+    cfg["data_dir"] = cfg.get("data_dir", "./data")
+    records = []
+    for asset in state.material_pack.assets:
+        if asset.status not in {"ready", "candidate"}:
+            continue
+        if not any([asset.title, asset.description, asset.purpose, asset.source_url, asset.local_path]):
+            continue
+        records.append(record_from_material_asset(asset))
+    if not records:
+        return {"enabled": True, "records": 0, "reason": "no_records"}
+    store = create_material_memory_store(cfg)
+    written = store.upsert(records)
+    return {
+        "enabled": True,
+        "records": written,
+        "backend": store.__class__.__name__,
+    }
 
 
 def _probe_video_duration(path: Path) -> float:
@@ -88,6 +117,186 @@ def _starts_for_duration(
             for i in range(max_clips)
         ]
     return starts
+
+
+def _detect_scene_ranges(
+    video_path: Path,
+    *,
+    threshold: float = 27.0,
+    min_scene_len_frames: int = 15,
+) -> list[tuple[float, float]]:
+    """Return PySceneDetect content-cut ranges, falling back silently on failure."""
+    try:
+        from scenedetect import SceneManager, open_video  # type: ignore
+        from scenedetect.detectors import ContentDetector  # type: ignore
+    except Exception:
+        return []
+
+    try:
+        video = open_video(str(video_path))
+        manager = SceneManager()
+        manager.add_detector(
+            ContentDetector(
+                threshold=float(threshold),
+                min_scene_len=max(1, int(min_scene_len_frames)),
+            )
+        )
+        try:
+            manager.detect_scenes(video=video, show_progress=False)
+        except TypeError:
+            manager.detect_scenes(video=video)
+        scene_list = manager.get_scene_list()
+    except Exception:
+        return []
+
+    ranges: list[tuple[float, float]] = []
+    for start, end in scene_list:
+        try:
+            start_seconds = max(0.0, float(start.get_seconds()))
+            end_seconds = max(0.0, float(end.get_seconds()))
+        except Exception:
+            continue
+        if end_seconds > start_seconds:
+            ranges.append((round(start_seconds, 2), round(end_seconds, 2)))
+    return ranges
+
+
+def _scene_clip_ranges(
+    video_path: Path,
+    scene_ranges: list[tuple[float, float]],
+    duration: float,
+    *,
+    clip_seconds: float,
+    max_clips: int,
+    start_skip_seconds: float,
+    scene_min_seconds: float,
+    scene_max_seconds: float,
+    detector: str = "pyscenedetect_content",
+    motion_enabled: bool = False,
+) -> list[tuple[float, float, dict[str, Any]]]:
+    """Turn detected scenes into small, reusable clip ranges."""
+    if duration <= 0 or max_clips <= 0:
+        return []
+    clip_seconds = max(1.0, float(clip_seconds))
+    scene_min_seconds = max(0.4, float(scene_min_seconds))
+    scene_max_seconds = max(scene_min_seconds, float(scene_max_seconds or clip_seconds))
+    window_seconds = min(clip_seconds, scene_max_seconds)
+    ranges: list[tuple[float, float, dict[str, Any]]] = []
+    units = action_units_from_scenes(
+        video_path,
+        scene_ranges,
+        duration=duration,
+        max_units=max_clips,
+        min_seconds=scene_min_seconds,
+        max_seconds=window_seconds,
+        start_skip_seconds=start_skip_seconds,
+        detector=detector,
+        split_long_scenes=True,
+        motion_enabled=motion_enabled,
+    )
+    scene_bounds = [
+        (
+            round(max(0.0, min(duration, float(raw_start))), 2),
+            round(max(0.0, min(duration, float(raw_end))), 2),
+        )
+        for raw_start, raw_end in scene_ranges
+    ]
+    for unit in units:
+        start = round(float(unit.get("start_seconds") or 0.0), 2)
+        clip_end = round(float(unit.get("end_seconds") or 0.0), 2)
+        if clip_end <= start:
+            continue
+        scene_index = int(unit.get("source_scene_index") or 0)
+        scene_start, scene_end = (
+            scene_bounds[scene_index] if 0 <= scene_index < len(scene_bounds) else (start, clip_end)
+        )
+        ranges.append(
+            (
+                start,
+                clip_end,
+                {
+                    "index_method": "pyscenedetect_scene_segments",
+                    "scene_detector": detector,
+                    "scene_cut_method": detector,
+                    "source_scene_index": scene_index,
+                    "scene_start_seconds": scene_start,
+                    "scene_end_seconds": scene_end,
+                    "scene_duration_seconds": round(scene_end - scene_start, 2),
+                    "scene_clip_rank": len(ranges),
+                    "action_units": [unit],
+                    "action_unit_id": unit.get("unit_id"),
+                    "complete_action": bool(unit.get("complete_action")),
+                    "keep_whole_action": bool(unit.get("keep_whole_action")),
+                    "action_unit_boundary_source": unit.get("boundary_source"),
+                },
+            )
+        )
+    return ranges
+
+
+def _clip_ranges_for_video(
+    video_path: Path,
+    duration: float,
+    *,
+    clip_seconds: float,
+    stride_seconds: float,
+    max_clips: int,
+    start_skip_seconds: float,
+    scene_detect_enabled: bool,
+    scene_detect_threshold: float,
+    scene_min_len_frames: int,
+    scene_min_seconds: float,
+    scene_max_seconds: float,
+    action_unit_motion_score_enabled: bool = False,
+) -> list[tuple[float, float, dict[str, Any]]]:
+    if scene_detect_enabled:
+        scene_ranges = _detect_scene_ranges(
+            video_path,
+            threshold=scene_detect_threshold,
+            min_scene_len_frames=scene_min_len_frames,
+        )
+        detected = _scene_clip_ranges(
+            video_path,
+            scene_ranges,
+            duration,
+            clip_seconds=clip_seconds,
+            max_clips=max_clips,
+            start_skip_seconds=start_skip_seconds,
+            scene_min_seconds=scene_min_seconds,
+            scene_max_seconds=scene_max_seconds,
+            motion_enabled=action_unit_motion_score_enabled,
+        )
+        if detected:
+            return detected
+    starts = _starts_for_duration(
+        duration,
+        clip_seconds=clip_seconds,
+        stride_seconds=stride_seconds,
+        max_clips=max_clips,
+        start_skip_seconds=start_skip_seconds,
+    )
+    units = fixed_window_action_units(
+        starts=starts,
+        duration=duration,
+        clip_seconds=clip_seconds,
+        max_units=max_clips,
+        motion_enabled=action_unit_motion_score_enabled,
+        video_path=video_path,
+    )
+    return [
+        (
+            float(unit.get("start_seconds") or 0.0),
+            round(float(unit.get("end_seconds") or 0.0), 2),
+            {
+                "action_units": [unit],
+                "action_unit_id": unit.get("unit_id"),
+                "complete_action": bool(unit.get("complete_action")),
+                "keep_whole_action": bool(unit.get("keep_whole_action")),
+                "action_unit_boundary_source": unit.get("boundary_source"),
+            },
+        )
+        for unit in units
+    ]
 
 
 def _clip_key(asset: MaterialAsset, start: float, end: float) -> str:
@@ -413,6 +622,16 @@ def _write_vector_index(clips: list[MaterialAsset], materials_dir: Path) -> Path
                 "visual_vector": metadata.get("visual_vector", []),
                 "clip_quality_score": metadata.get("clip_quality_score"),
                 "visual_diversity_key": metadata.get("visual_diversity_key"),
+                "index_method": metadata.get("index_method"),
+                "action_unit_id": metadata.get("action_unit_id"),
+                "complete_action": metadata.get("complete_action"),
+                "action_unit_boundary_source": metadata.get("action_unit_boundary_source"),
+                "source_scene_key": metadata.get("source_scene_key"),
+                "source_scene_index": metadata.get("source_scene_index"),
+                "scene_detector": metadata.get("scene_detector"),
+                "scene_start_seconds": metadata.get("scene_start_seconds"),
+                "scene_end_seconds": metadata.get("scene_end_seconds"),
+                "scene_duration_seconds": metadata.get("scene_duration_seconds"),
                 "clip_embedding_dim": metadata.get("clip_embedding_dim"),
                 "clip_embedding_model": metadata.get("clip_embedding_model"),
                 "index_text": metadata.get("index_text", ""),
@@ -459,6 +678,13 @@ def _try_write_chroma_index(
                     "source_url": clip.source_url or "",
                     "start_seconds": float(metadata.get("start_seconds") or 0),
                     "end_seconds": float(metadata.get("end_seconds") or 0),
+                    "source_scene_key": str(metadata.get("source_scene_key") or ""),
+                    "source_scene_index": int(metadata.get("source_scene_index") or -1),
+                    "scene_detector": str(metadata.get("scene_detector") or ""),
+                    "action_unit_id": str(metadata.get("action_unit_id") or ""),
+                    "complete_action": bool(metadata.get("complete_action") or False),
+                    "action_unit_boundary_source": str(metadata.get("action_unit_boundary_source") or ""),
+                    "index_method": str(metadata.get("index_method") or ""),
                     "visual_terms": ",".join(metadata.get("visual_terms") or []),
                     "vector_key": vector_key,
                 }
@@ -470,6 +696,69 @@ def _try_write_chroma_index(
         return False
 
 
+def _enrich_action_units(metadata: dict[str, Any]) -> None:
+    raw_units = metadata.get("action_units")
+    if not isinstance(raw_units, list):
+        raw_units = []
+    normalized: list[dict[str, Any]] = []
+    clip_key = str(metadata.get("clip_key") or "")
+    source_scene_key = str(metadata.get("source_scene_key") or "")
+    for index, unit in enumerate(raw_units):
+        if not isinstance(unit, dict):
+            continue
+        enriched = dict(unit)
+        raw_id = str(enriched.get("unit_id") or f"unit_{index}").strip()
+        if clip_key and (not raw_id or ":" not in raw_id):
+            raw_id = f"{clip_key}:au:{raw_id or index}"
+        enriched["unit_id"] = raw_id or f"au_{index}"
+        enriched.setdefault("clip_key", clip_key)
+        if source_scene_key:
+            enriched.setdefault("source_scene_key", source_scene_key)
+        if metadata.get("parent_asset_id"):
+            enriched.setdefault("parent_asset_id", metadata.get("parent_asset_id"))
+        enriched.setdefault("start_seconds", metadata.get("start_seconds"))
+        enriched.setdefault("end_seconds", metadata.get("end_seconds"))
+        enriched.setdefault("duration_seconds", metadata.get("duration_seconds"))
+        if metadata.get("scene_motion_score") is not None and enriched.get("motion_score") is None:
+            enriched["motion_score"] = metadata.get("scene_motion_score")
+        if metadata.get("visual_terms") and not enriched.get("visual_terms"):
+            enriched["visual_terms"] = list(metadata.get("visual_terms") or [])
+        if metadata.get("clip_quality_score") is not None and enriched.get("clip_quality_score") is None:
+            enriched["clip_quality_score"] = metadata.get("clip_quality_score")
+        if metadata.get("frame_paths") and not enriched.get("frame_paths"):
+            enriched["frame_paths"] = list(metadata.get("frame_paths") or [])
+        if not enriched.get("summary"):
+            boundary = str(enriched.get("boundary_source") or "clip")
+            enriched["summary"] = f"{boundary} action unit"
+        normalized.append(enriched)
+    if not normalized and metadata.get("start_seconds") is not None and metadata.get("end_seconds") is not None:
+        normalized.append(
+            {
+                "unit_id": clip_key or f"au_{metadata.get('start_seconds')}_{metadata.get('end_seconds')}",
+                "clip_key": clip_key,
+                "source_scene_key": source_scene_key,
+                "start_seconds": metadata.get("start_seconds"),
+                "end_seconds": metadata.get("end_seconds"),
+                "duration_seconds": metadata.get("duration_seconds"),
+                "boundary_source": metadata.get("scene_detector") or "fixed_window",
+                "complete_action": bool(metadata.get("scene_detector")),
+                "keep_whole_action": bool(metadata.get("scene_detector")),
+                "split_reason": "" if metadata.get("scene_detector") else "no_scene_boundary",
+                "summary": "indexed video action unit",
+                "recommended_use": "action_demo" if metadata.get("scene_detector") else "context_broll",
+                "audio_presence": "unknown",
+            }
+        )
+    if not normalized:
+        return
+    first = normalized[0]
+    metadata["action_units"] = normalized
+    metadata["action_unit_id"] = str(first.get("unit_id") or metadata.get("action_unit_id") or "")
+    metadata["complete_action"] = bool(first.get("complete_action"))
+    metadata["keep_whole_action"] = bool(first.get("keep_whole_action"))
+    metadata["action_unit_boundary_source"] = str(first.get("boundary_source") or "")
+
+
 def _build_clip_asset(
     asset: MaterialAsset,
     start: float,
@@ -477,9 +766,11 @@ def _build_clip_asset(
     duration: float,
     *,
     frame_features: dict[str, Any] | None = None,
+    scene_metadata: dict[str, Any] | None = None,
 ) -> MaterialAsset:
     index_text = _asset_index_text(asset)
     title = f"{asset.title or 'open video'} [{start:.1f}-{end:.1f}s]"
+    scene_metadata = dict(scene_metadata or {})
     metadata = {
         "parent_asset_id": asset.asset_id,
         "clip_key": _clip_key(asset, start, end),
@@ -489,10 +780,15 @@ def _build_clip_asset(
         "source_duration_seconds": round(duration, 2),
         "index_text": index_text,
         "tokens": sorted(set(_tokens(index_text)))[:80],
-        "index_method": "sentrysearch_lightweight_segments",
+        "index_method": scene_metadata.pop("index_method", "sentrysearch_lightweight_segments"),
     }
+    if scene_metadata:
+        metadata.update(scene_metadata)
+        if metadata.get("source_scene_index") is not None and not metadata.get("source_scene_key"):
+            metadata["source_scene_key"] = f"{asset.asset_id}:scene:{metadata.get('source_scene_index')}"
     if frame_features:
         metadata.update(frame_features)
+    _enrich_action_units(metadata)
     return MaterialAsset(
         kind="video_clip",
         provider=f"{asset.provider}:indexed",
@@ -530,6 +826,12 @@ def run(state: PipiState) -> PipiState:
     stride_seconds = float(cfg.get("stride_seconds", 6.0))
     max_clips_per_video = int(cfg.get("max_clips_per_video", 8))
     start_skip_seconds = float(cfg.get("start_skip_seconds", 2.0))
+    scene_detect_enabled = bool(cfg.get("scene_detect_enabled", True))
+    scene_detect_threshold = float(cfg.get("scene_detect_threshold", 27.0))
+    scene_min_len_frames = int(cfg.get("scene_min_len_frames", 15))
+    scene_min_seconds = float(cfg.get("scene_min_seconds", 1.2))
+    scene_max_seconds = float(cfg.get("scene_max_seconds", clip_seconds))
+    action_unit_motion_score_enabled = bool(cfg.get("action_unit_motion_score_enabled", False))
     extract_frames = bool(cfg.get("extract_frames", True))
     frame_samples_per_clip = int(cfg.get("frame_samples_per_clip", 3))
     clip_embedding_enabled = bool(cfg.get("clip_embedding_enabled", False))
@@ -555,6 +857,7 @@ def run(state: PipiState) -> PipiState:
     }
     clips: list[MaterialAsset] = []
     failures = 0
+    scene_detected_clips = 0
 
     for asset in _ready_local_videos(state.material_pack.assets):
         path = Path(asset.local_path or "").expanduser()
@@ -564,18 +867,27 @@ def run(state: PipiState) -> PipiState:
         if duration <= 0:
             failures += 1
             continue
-        for start in _starts_for_duration(
+        clip_ranges = _clip_ranges_for_video(
+            path,
             duration,
             clip_seconds=clip_seconds,
             stride_seconds=stride_seconds,
             max_clips=max_clips_per_video,
             start_skip_seconds=start_skip_seconds,
-        ):
-            end = round(min(duration, start + clip_seconds), 2)
+            scene_detect_enabled=scene_detect_enabled,
+            scene_detect_threshold=scene_detect_threshold,
+            scene_min_len_frames=scene_min_len_frames,
+            scene_min_seconds=scene_min_seconds,
+            scene_max_seconds=scene_max_seconds,
+            action_unit_motion_score_enabled=action_unit_motion_score_enabled,
+        )
+        for start, end, scene_metadata in clip_ranges:
             key = _clip_key(asset, start, end)
             if key in existing_keys:
                 continue
             existing_keys.add(key)
+            if scene_metadata.get("scene_detector"):
+                scene_detected_clips += 1
             frame_features: dict[str, Any] = {}
             if extract_frames:
                 frame_paths = _extract_clip_frames(
@@ -595,7 +907,16 @@ def run(state: PipiState) -> PipiState:
                     clip_embedding_backend=clip_embedding_backend,
                     clip_embedding_timeout_seconds=clip_embedding_timeout_seconds,
                 )
-            clips.append(_build_clip_asset(asset, start, end, duration, frame_features=frame_features))
+            clips.append(
+                _build_clip_asset(
+                    asset,
+                    start,
+                    end,
+                    duration,
+                    frame_features=frame_features,
+                    scene_metadata=scene_metadata,
+                )
+            )
 
     if clips:
         state.material_pack.assets.extend(clips)
@@ -634,6 +955,7 @@ def run(state: PipiState) -> PipiState:
         state.material_pack.model_dump_json(indent=2),
         encoding="utf-8",
     )
+    memory_report = _write_material_memory(state)
 
     state.add_decision(
         agent="material_indexer",
@@ -644,6 +966,11 @@ def run(state: PipiState) -> PipiState:
             "failures": failures,
             "clip_seconds": clip_seconds,
             "stride_seconds": stride_seconds,
+            "scene_detect_enabled": scene_detect_enabled,
+            "scene_detected_clips": scene_detected_clips,
+            "scene_detect_threshold": scene_detect_threshold,
+            "action_units_added": sum(len(clip.metadata.get("action_units") or []) for clip in clips),
+            "action_unit_motion_score_enabled": action_unit_motion_score_enabled,
             "frame_features": sum(1 for clip in clips if clip.metadata.get("frame_path")),
             "frame_samples_per_clip": frame_samples_per_clip,
             "clip_embeddings": sum(1 for clip in clips if clip.metadata.get("clip_embedding")),
@@ -652,8 +979,9 @@ def run(state: PipiState) -> PipiState:
             "chroma_written": chroma_written,
             "chroma_persist_dir": str(chroma_persist_dir),
             "chroma_collection": chroma_collection_name,
+            "material_memory": memory_report,
         },
-        rationale="借鉴 SentrySearch，把本地公开视频切成带 start/end 的可检索片段。",
+        rationale="借鉴 SentrySearch 和 PySceneDetect，把本地公开视频切成带 start/end 的可检索动作片段。",
         confidence=0.82 if clips else 0.35,
     )
     return state

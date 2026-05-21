@@ -1,8 +1,11 @@
 from datetime import date, datetime, timezone
 
 from core.news_filters import (
+    ai_relevance_score,
     filter_and_rank_source_items,
+    is_ai_related,
     is_suspicious_url,
+    item_priority,
     parse_target_date,
 )
 from core.state import SourceItem
@@ -58,3 +61,24 @@ def test_filter_and_rank_drops_old_hn_fake_and_non_ai():
     assert stats["dropped_non_ai"] == 1
     assert stats["dropped_outside_date"] == 1
     assert is_suspicious_url("https://news.ycombinator.com/item?id=12345678")
+
+
+def test_ai_filter_rejects_ai_anime_and_accepts_industry_news():
+    anime = SourceItem(
+        source="youtube",
+        url="https://www.youtube.com/watch?v=anime",
+        title="【AIアニメ】涅槃ビート 第1話「木魚が鳴った夜」",
+        summary="music video",
+    )
+    industry = SourceItem(
+        source="youtube",
+        url="https://www.youtube.com/watch?v=ai-news",
+        title="GPT 5.5 Arrives, DeepSeek V4 Drops, and the Compute War Intensifies",
+        summary="OpenAI, DeepSeek and Nvidia AI infrastructure news",
+    )
+
+    assert ai_relevance_score(anime) < 1
+    assert not is_ai_related(anime)
+    assert item_priority(anime) == 0
+    assert is_ai_related(industry)
+    assert item_priority(industry) > 0

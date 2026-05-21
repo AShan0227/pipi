@@ -6,13 +6,13 @@ emphasis directly on the prepared visual stem.
 """
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from core.state import PipiState, Shot
+from rendering.motion_effects import REAL_MATERIAL_ENGINES, motion_effect_filter
 
 
-DEFAULT_REAL_MATERIAL_ENGINES = {"broll", "clip_search", "screenshot", "screen_capture"}
+DEFAULT_REAL_MATERIAL_ENGINES = REAL_MATERIAL_ENGINES
 
 
 def montage_config(state: PipiState | None) -> dict[str, Any]:
@@ -25,17 +25,7 @@ def montage_config(state: PipiState | None) -> dict[str, Any]:
 
 def is_montage_enabled(state: PipiState | None) -> bool:
     cfg = montage_config(state)
-    return bool(cfg.get("enabled", True))
-
-
-def _ffmpeg_color(value: object, fallback: str) -> str:
-    raw = str(value or fallback).strip()
-    if raw.startswith("0x") and re.fullmatch(r"0x[0-9a-fA-F]{6}", raw):
-        return raw
-    raw = raw.lstrip("#")
-    if not re.fullmatch(r"[0-9a-fA-F]{6}", raw):
-        raw = fallback.lstrip("#").replace("0x", "")
-    return f"0x{raw.upper()}"
+    return bool(cfg.get("enabled", False))
 
 
 def _engine_set(value: object) -> set[str]:
@@ -70,39 +60,4 @@ def montage_video_filter(
     """Append non-destructive montage polish to an ffmpeg video filter chain."""
     if not should_polish_shot(shot, state):
         return base_filter
-    cfg = montage_config(state)
-    try:
-        min_duration = float(cfg.get("min_duration_seconds", 0.8))
-    except Exception:
-        min_duration = 0.8
-    if duration < min_duration:
-        return base_filter
-
-    try:
-        flash = float(cfg.get("boundary_flash_seconds", 0.16))
-    except Exception:
-        flash = 0.16
-    flash = max(0.04, min(flash, duration / 4))
-    out_start = max(0.0, duration - flash)
-    accent = _ffmpeg_color(cfg.get("accent_color"), "6EE7D8")
-    warm = _ffmpeg_color(cfg.get("warm_color"), "FFD60A")
-    engine = str(getattr(shot, "visual_engine", "") or "")
-
-    filters = [base_filter]
-    if engine in {"broll", "clip_search"}:
-        filters.append("eq=contrast=1.025:saturation=1.045")
-        filters.append("unsharp=3:3:0.14:3:3:0.0")
-    elif engine in {"screenshot", "screen_capture"}:
-        filters.append("eq=contrast=1.035:saturation=1.01")
-
-    # A short color pulse reads as a deliberate cut while preserving timing.
-    filters.extend([
-        f"drawbox=x=0:y=0:w=iw:h=ih:color={accent}@0.045:t=fill:enable='between(t,0,{flash:.3f})'",
-        f"drawbox=x=0:y=0:w=iw:h=7:color={warm}@0.88:t=fill:enable='between(t,0,{flash:.3f})'",
-        f"drawbox=x=0:y=ih-8:w=iw:h=8:color={accent}@0.78:t=fill:enable='between(t,{out_start:.3f},{duration:.3f})'",
-    ])
-    if engine in {"broll", "clip_search"}:
-        filters.append(
-            f"drawbox=x=iw-12:y=0:w=12:h=ih:color={accent}@0.28:t=fill:enable='between(t,0,{flash:.3f})'"
-        )
-    return ",".join(filters)
+    return motion_effect_filter(base_filter, shot=shot, state=state, duration=duration)

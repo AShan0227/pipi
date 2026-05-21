@@ -2,8 +2,12 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
 
 from core.news_filters import filter_and_rank_source_items
 from core.quality_guards import clean_source_items
@@ -30,6 +34,50 @@ def _is_soft_source_error(name: str, error: Exception) -> bool:
     return False
 
 
+def _source_cache_settings(state: PipiState) -> tuple[bool, int, Path]:
+    cfg = state.config.get("source_cache", {}) if state.config else {}
+    enabled = bool(cfg.get("enabled", True)) and os.getenv("PIPI_DISABLE_SOURCE_CACHE", "0") != "1"
+    ttl = int(cfg.get("ttl_seconds", 900))
+    cache_dir = Path(state.config.get("cache_dir", "./data/cache")) / "sources"
+    return enabled, max(0, ttl), cache_dir
+
+
+def _source_cache_path(cache_dir: Path, name: str) -> Path:
+    safe = re.sub(r"[^a-zA-Z0-9_.-]+", "_", name)
+    return cache_dir / f"{safe}.json"
+
+
+def _read_source_cache(path: Path, ttl_seconds: int) -> list[SourceItem] | None:
+    if ttl_seconds <= 0 or not path.exists():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if time.time() - float(payload.get("cached_at", 0)) > ttl_seconds:
+            return None
+        rows = payload.get("items") or []
+        return [SourceItem.model_validate(row) for row in rows if isinstance(row, dict)]
+    except Exception:
+        return None
+
+
+def _write_source_cache(path: Path, items: list[SourceItem]) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(
+                {
+                    "cached_at": time.time(),
+                    "items": [item.model_dump(mode="json") for item in items],
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+    except Exception:
+        return
+
+
 def run(state: PipiState) -> PipiState:
     sources_cfg = state.config.get("sources", {})
     enabled = []
@@ -47,11 +95,26 @@ def run(state: PipiState) -> PipiState:
 
     all_items: list[SourceItem] = []
     seen_keys: set[str] = set()
+    cache_enabled, cache_ttl, cache_dir = _source_cache_settings(state)
+    cached_sources: list[str] = []
+    pending = []
+    for name, src in enabled:
+        cached = _read_source_cache(_source_cache_path(cache_dir, name), cache_ttl) if cache_enabled else None
+        if cached is None:
+            pending.append((name, src))
+            continue
+        cached_sources.append(name)
+        for it in cached:
+            k = _dedup_key(it)
+            if k in seen_keys:
+                continue
+            seen_keys.add(k)
+            all_items.append(it)
 
-    with ThreadPoolExecutor(max_workers=min(8, len(enabled) or 1)) as pool:
-        futures = {pool.submit(src.fetch): name for name, src in enabled}
+    with ThreadPoolExecutor(max_workers=min(8, len(pending) or 1)) as pool:
+        futures = {pool.submit(src.fetch): (name, src) for name, src in pending}
         for fut in as_completed(futures):
-            name = futures[fut]
+            name, _src = futures[fut]
             try:
                 items = fut.result(timeout=120)
             except Exception as e:
@@ -66,12 +129,23 @@ def run(state: PipiState) -> PipiState:
                     continue
                 state.add_error(agent="scout", message=f"{name}: {e}", severity="warning")
                 continue
+            if cache_enabled:
+                _write_source_cache(_source_cache_path(cache_dir, name), items)
             for it in items:
                 k = _dedup_key(it)
                 if k in seen_keys:
                     continue
                 seen_keys.add(k)
                 all_items.append(it)
+
+    if cached_sources:
+        state.add_decision(
+            agent="scout",
+            decision_type="source_cache_hit",
+            chosen={"sources": cached_sources, "ttl_seconds": cache_ttl},
+            rationale="短 TTL 缓存用于批量全链路压测和同日重复生成，避免重复打外部源。",
+            confidence=0.9,
+        )
 
     all_items = clean_source_items(all_items)
     window_days = int(state.config.get("selection", {}).get("date_window_days", 0))

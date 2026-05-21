@@ -13,21 +13,24 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
-import wave
-from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from pathlib import Path
 
 import pysubs2
 
-from core.state import PipiState, Speaker
+from core.state import PipiState, Speaker, VoiceClip
 from rendering.layout import subtitle_y_ratio
+from rendering.subtitle_aligners import align_word_timestamps
+from rendering.subtitle_segmenter import (
+    SubtitleSegmenterConfig,
+    readability_issues as segmenter_readability_issues,
+    segment_subtitles,
+)
 
 DEFAULT_CN_FONT = os.getenv("PIPI_CAPTION_FONT", "Hiragino Sans GB")
 DEFAULT_INTER_SEGMENT_GAP_SECONDS = 0.08
 MAIN_CAPTION_Y_RATIO = 0.75
 MAIN_CAPTION_SAFE_X_RATIO = 0.085
-MAIN_CAPTION_FONT_SIZE = 94
+MAIN_CAPTION_FONT_SIZE = 86
 
 # 关键词模式 - 这些词在字幕里会用 accent 色高亮
 HIGHLIGHT_PATTERNS = [
@@ -95,83 +98,55 @@ def _styles(brand: dict):
         ),
     }
 
-
-_WHISPER_MODEL = None
-_WHISPER_LOCK = None
-_WHISPER_MODEL_KEY = None
-
-
-def _get_whisper_model(
-    *,
-    model_name: str | None = None,
-    device: str | None = None,
-    compute_type: str | None = None,
-):
-    """单例 - 复用 model 避免重复加载"""
-    global _WHISPER_MODEL, _WHISPER_LOCK, _WHISPER_MODEL_KEY
-    if _WHISPER_LOCK is None:
-        from threading import Lock
-        _WHISPER_LOCK = Lock()
-    model_name = model_name or os.getenv("PIPI_WHISPER_MODEL", os.getenv("WHISPERX_MODEL", "tiny"))
-    device = device or os.getenv("PIPI_WHISPER_DEVICE", "cpu")
-    compute_type = compute_type or os.getenv("PIPI_WHISPER_COMPUTE_TYPE", "int8")
-    key = (model_name, device, compute_type)
-    if _WHISPER_MODEL is not None and _WHISPER_MODEL_KEY == key:
-        return _WHISPER_MODEL
-    with _WHISPER_LOCK:
-        if _WHISPER_MODEL is not None and _WHISPER_MODEL_KEY == key:
-            return _WHISPER_MODEL
-        # ctranslate2/onnxruntime can load different OpenMP runtimes on macOS.
-        # The local subtitle pass is CPU-light, so prefer a stable single-thread
-        # setup over crashing during subtitle generation.
-        os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
-        os.environ.setdefault("OMP_NUM_THREADS", "1")
-        try:
-            from faster_whisper import WhisperModel
-        except ImportError:
-            return None
-        try:
-            _WHISPER_MODEL = WhisperModel(model_name, device=device, compute_type=compute_type)
-            _WHISPER_MODEL_KEY = key
-        except Exception:
-            _WHISPER_MODEL = None
-            _WHISPER_MODEL_KEY = None
-        return _WHISPER_MODEL
-
-
 def _word_timestamps_whisper(
     audio_path: str,
-    language: str = "zh",
+    language: str | None = "zh",
     timeout_seconds: float = 30.0,
     *,
     model_name: str | None = None,
     device: str | None = None,
     compute_type: str | None = None,
+    backend: str = "faster_whisper",
+    fallback_backend: str | None = "faster_whisper",
+    stable_ts_options: dict | None = None,
+    whisperx_options: dict | None = None,
 ) -> list[dict]:
-    """faster-whisper 词级时间戳 - 单例 model + timeout"""
-    model = _get_whisper_model(model_name=model_name, device=device, compute_type=compute_type)
-    if model is None:
-        return []
+    """Word timestamps through the configured local alignment backend."""
+    result = align_word_timestamps(
+        audio_path,
+        backend=backend,
+        fallback_backend=fallback_backend,
+        language=language,
+        timeout_seconds=timeout_seconds,
+        model_name=model_name or "small",
+        device=device or "cpu",
+        compute_type=compute_type or "int8",
+        stable_ts_options=stable_ts_options,
+        whisperx_options=whisperx_options,
+    )
+    _word_timestamps_whisper.last_backend = result.backend
+    _word_timestamps_whisper.last_attempts = result.attempts
+    return result.words
 
-    def transcribe_words() -> list[dict]:
-        segments, _info = model.transcribe(
-            audio_path, language=language,
-            word_timestamps=True, vad_filter=True, beam_size=1,
-        )
-        out = []
-        for seg in segments:
-            for w in (seg.words or []):
-                word = str(getattr(w, "word", "") or "").strip()
-                if not word:
-                    continue
-                out.append({"word": word, "start": float(w.start), "end": float(w.end)})
-        return out
 
-    try:
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            return pool.submit(transcribe_words).result(timeout=timeout_seconds)
-    except (Exception, TimeoutError):
-        return []
+_word_timestamps_whisper.last_backend = ""
+_word_timestamps_whisper.last_attempts = []
+
+
+def _alignment_language_for_clip(vc: VoiceClip, default_language: str) -> str | None:
+    raw_default = str(default_language or "zh").strip().lower()
+    if raw_default in {"auto", "detect", "none"}:
+        return None
+    clip_language = str(getattr(vc, "tts_language", "") or "").strip().lower()
+    if clip_language == "en":
+        return "en"
+    if clip_language == "zh":
+        return "zh"
+    if clip_language == "mixed":
+        # faster-whisper's language lock can drift on dense mixed English, so
+        # allow auto detection for mixed clips unless the user explicitly set zh.
+        return None if raw_default in {"auto_mixed", "mixed_auto"} else raw_default
+    return raw_default or None
 
 
 def _pick_speaker_style(speaker: Speaker, dialogue_mode: str) -> str:
@@ -218,6 +193,15 @@ CAPTION_PROTECTED_PHRASES = [
     "企业基础设施",
     "AI 公司",
     "真实业务流程",
+    "模型能力",
+    "标题级信号",
+    "企业客户",
+    "工作流入口",
+    "工具权限",
+    "事故责任",
+    "参数榜",
+    "幻觉截图",
+    "事故截图",
     "拼的不是",
     "演示视频",
     "国家安全测试",
@@ -253,6 +237,106 @@ CAPTION_PROTECTED_PHRASES = [
     "安全会不会成为",
     "下一条我会讲为什么",
     "为什么OpenAI的",
+    "Claude Code on your Phone",
+    "Claude Code",
+    "Google和Microsoft",
+    "OpenAI和Google",
+    "GCP Vertex AI",
+    "Azure OpenAI",
+    "DeepSeek R 1",
+    "Qwen 3",
+    "GPT 5.5-Cyber",
+    "但是这个词",
+    "在这里",
+    "字段名",
+    "转折词",
+    "The Anthropic Situation",
+    "VentureBeat",
+    "Latent Space",
+    "DeepSeek V4 Drops",
+    "GPT 5.5 Arrives",
+    "AI助手",
+    "开发者入口",
+    "模型发布会",
+    "产品入口",
+    "入口迁移",
+    "入口迁移到主窗口",
+    "迁移到主窗口",
+    "保留版式",
+    "生成图片",
+    "继续编辑",
+    "这个消息",
+    "不是说",
+    "真实来源",
+    "真实素材",
+    "同一条时间线",
+    "时间线",
+    "反复调用",
+    "奇怪的位置",
+    "主窗口",
+    "画面边缘",
+    "视频外",
+    "主体画面",
+    "完整镜头",
+    "半截动作",
+    "简单更新",
+    "为什么",
+    "答案引擎",
+    "广告模式",
+    "参数大战",
+    "推理成本",
+    "现金流",
+    "创业公司",
+    "云成本",
+    "净留存率",
+    "留存率",
+    "置信区间",
+    "第二层标题",
+    "中文提示词",
+    "工作流里面",
+    "自己的",
+    "新的判断框架",
+    "判断框架",
+    "立刻出戏",
+    "画面对上",
+    "音画脱节",
+    "产品信号",
+    "值得看的信号",
+    "影响",
+    "字幕对齐",
+    "口播和字幕对齐",
+    "影响口播和字幕对齐",
+    "论文阅读",
+    "论文翻译",
+    "智能翻译",
+    "综述草稿",
+    "可编辑PPT",
+    "可编辑 PPT",
+    "术语一致性",
+    "证据追溯",
+    "本地优先",
+    # Generic Chinese academic / explainer phrases. These are intentionally
+    # lightweight so the local caption path does not need HanLP/LTP at runtime.
+    "人工智能",
+    "机器学习",
+    "深度学习",
+    "注意力机制",
+    "支持向量机",
+    "训练数据",
+    "准确率",
+    "过拟合",
+    "数据不足",
+    "实验中",
+    "这个实验中",
+    "我们发现",
+    "我们提出",
+    "我们",
+    "他们",
+    "提出",
+    "一种",
+    "基于",
+    "不足",
+    "容易",
 ]
 
 _PROTECTED_RE = "|".join(re.escape(p) for p in sorted(CAPTION_PROTECTED_PHRASES, key=len, reverse=True))
@@ -260,7 +344,8 @@ _PROTECTED_RE = "|".join(re.escape(p) for p in sorted(CAPTION_PROTECTED_PHRASES,
 TOKEN_RE = re.compile(
     rf"(?:{_PROTECTED_RE})"
     r"|[A-Za-z][A-Za-z0-9.+]*(?:[-'][A-Za-z0-9.+]+)*"
-    r"|\d+(?:\.\d+)?(?:[%％A-Za-z]+)?"
+    r"|\d{1,3}(?:,\d{3})+(?:\.\d+)?(?:[%％A-Za-z]+|[万亿]?(?:美元|人民币|元)|(?:万|亿|千|百)?(?:次|个|条|颗|秒|分钟|小时|天|年))?"
+    r"|\d+(?:\.\d+)?(?:[%％A-Za-z]+|[万亿]?(?:美元|人民币|元)|(?:万|亿|千|百)?(?:次|个|条|颗|秒|分钟|小时|天|年))?"
     r"|[“”‘’\"'（）()《》〈〉【】\[\]]"
     r"|——|--|—"
     r"|[\u4e00-\u9fff]"
@@ -274,7 +359,64 @@ SOFT_PUNCT = set("，、；;：:")
 OPENING_QUOTES = set("“‘\"'（(《〈【[")
 CLOSING_QUOTES = set("”’\"'）)》〉】]")
 CN_GLUE_PREFIX = set("的地得了着过吗呢吧啊呀")
-CN_GLUE_SUFFIX = set("第这那每某谁别再但和与及或、")
+CN_GLUE_SUFFIX = set("第这那每某谁别再但和与及或、把被对在从给用按")
+CN_KEEP_TOGETHER_PAIRS = {
+    "模型", "发布", "开始", "转向", "推出", "上线", "开发", "文档", "企业", "业务",
+    "系统", "成本", "真正", "信号", "热点", "台前", "低延", "来源", "截图",
+    "证据", "能力", "基础", "设施", "社区", "反应", "关键", "反复", "调用",
+    "单次", "失败", "重试", "不是", "并不", "真实", "世界", "发布会",
+    "我们", "他们", "提出", "一种", "基于", "注意", "机制", "训练", "数据",
+    "不足", "容易", "过拟", "拟合", "准确", "实验", "发现", "一个", "一些",
+    "一种", "这个", "那个", "尽量", "继续", "消息", "保留", "版式", "编辑",
+    "生成", "图片", "入口", "迁移", "视频", "时间", "时间线", "位置", "字幕",
+    "断句", "口播", "配音", "语音", "播放", "停顿", "合理", "专业", "论文",
+    "阅读", "翻译", "综述", "草稿", "术语", "一致", "一致性", "追溯", "证据链",
+    "工作台", "本地", "优先", "格式", "复杂", "文档", "素材", "剪辑", "画面",
+    "能继续", "又往", "会断", "会卡", "简单", "更新", "滚动", "名字", "品牌", "半截", "动作",
+    "为什么", "什么", "判断", "框架", "立刻", "出戏", "画面", "对上", "影响",
+    "窗口", "边缘", "主体", "断在", "卡在", "放在", "落在", "停在", "留在",
+    "藏在", "写在", "放到", "卡到", "落到", "讲到", "说到", "提到", "回到",
+    "接到", "给到", "放进", "接进", "走进", "塞进", "写成", "做成", "变成",
+    "切成", "拆成", "合成", "说成", "看成", "当成", "交给", "发给", "留给",
+    "拍成", "断成", "压到", "降到", "扩到", "挪到", "归到", "切到", "喝到",
+    "困在", "意识", "识到", "自己", "文字", "成本", "留存", "区间", "提示",
+}
+CN_BAD_LINE_END = set("开转推上发布模企基真信热低证来反调单失重不并真世一尽继消生编格复字口配语播停合专论阅翻综草术一追工本优视时素剪画能又滚名品半主边窗断卡放落停留藏写讲说提回接给走塞做变切拆合看当交发简更")
+CN_BAD_LINE_START = set("始向出线布会型业础正号点迟据源复用次败试是实界个量续息成辑式杂频幕音顿理业文读译述稿语致溯作地先间材辑面续往动字牌截体缘口在到进成给单新")
+CN_MOVE_PREFIXES_TO_PREVIOUS = ("不是说", "不是", "不会", "不能", "并不是", "并不", "反复")
+CN_BOUNDARY_STARTERS = (
+    "但是", "所以", "因此", "而是", "然后", "不过", "同时", "接下来", "也就是说",
+    "换句话说", "如果", "虽然", "当", "在", "基于", "为了", "通过", "根据",
+)
+CN_CLAUSE_SUBJECT_STARTERS = (
+    "我们", "他们", "它", "这", "这个", "模型", "系统", "方法", "用户", "结果", "数据",
+)
+CN_COVERB_OR_INCOMPLETE_ENDINGS = (
+    "基于", "为了", "由于", "通过", "对于", "关于", "随着", "按照", "根据",
+    "把", "被", "对", "给", "从", "在", "用", "和", "与", "及", "或",
+)
+CN_RESULT_COMPLEMENT_SUFFIXES = (
+    "断在", "卡在", "放在", "落在", "停在", "留在", "藏在", "写在", "困在",
+    "放到", "卡到", "落到", "讲到", "说到", "提到", "回到", "接到", "给到",
+    "压到", "降到", "扩到", "挪到", "归到", "切到", "喝到", "意识到",
+    "放进", "接进", "走进", "塞进",
+    "写成", "做成", "变成", "切成", "拆成", "合成", "说成", "看成", "当成",
+    "拍成", "断成",
+    "交给", "发给", "留给",
+)
+CN_TRAILING_PREFIX_TO_NEXT = ("尽量",)
+CN_MODAL_OR_INCOMPLETE_ENDINGS = (
+    "会", "不会", "不能", "要", "不要", "想", "能", "应该", "可以", "需要",
+    "就", "将", "不该", "不应",
+)
+CN_WEAK_LINE_STARTERS = (
+    "和", "与", "及", "或", "但", "而", "再", "也", "都", "就", "被", "把",
+    "对", "给", "从", "在", "用",
+)
+CN_COMPLETE_SHORT_ENDINGS = (
+    "踩了刹车", "立刻出戏", "音画脱节", "完全不同", "产品信号", "值得看的信号",
+    "几毛钱",
+)
 
 
 def _is_ascii_word(token: str) -> bool:
@@ -350,12 +492,22 @@ def _strip_caption_output_punctuation(text: str) -> str:
     return re.sub(r"\s+", " ", out).strip()
 
 
+def _split_caption_token(token: str) -> list[str]:
+    if " " in token and _visible_len(token) > 13:
+        parts: list[str] = []
+        for part in re.split(r"\s+", token.strip()):
+            if part:
+                parts.extend(_split_oversized_ascii_token(part, max_visible=10))
+        return parts or [token]
+    return _split_oversized_ascii_token(token, max_visible=10)
+
+
 def _caption_tokens(text: str) -> list[str]:
     tokens: list[str] = []
     for tok in TOKEN_RE.findall(_normalize_caption_text(text)):
         if not tok or tok.isspace():
             continue
-        tokens.extend(_split_oversized_ascii_token(tok))
+        tokens.extend(_split_caption_token(tok))
     return tokens
 
 
@@ -375,6 +527,14 @@ def _join_caption_tokens(tokens: list[str]) -> str:
 
 def _is_punct(token: str) -> bool:
     return token in HARD_PUNCT or token in SOFT_PUNCT or token in {"——", "--", "—"}
+
+
+def _starts_with_any(text: str, prefixes: tuple[str, ...]) -> bool:
+    return any(text.startswith(prefix) for prefix in prefixes)
+
+
+def _ends_with_any(text: str, suffixes: tuple[str, ...]) -> bool:
+    return any(text.endswith(suffix) for suffix in suffixes)
 
 
 def _break_score(tokens: list[str], idx: int, target_len: int) -> float:
@@ -398,12 +558,51 @@ def _break_score(tokens: list[str], idx: int, target_len: int) -> float:
     if len(prev) >= 2 and not _is_punct(prev):
         score += 2
 
+    right_head = "".join(tokens[idx:idx + 3])
+    left_tail = "".join(tokens[max(0, idx - 3):idx])
+    if _starts_with_any(right, CN_BOUNDARY_STARTERS):
+        score += 10
+    if left.startswith(("如果", "当", "只要")) and (
+        _starts_with_any(right, CN_CLAUSE_SUBJECT_STARTERS) or "就" in right[:3]
+    ):
+        score += 16
+    if left.startswith("虽然") and (
+        right.startswith("但是") or _starts_with_any(right, CN_CLAUSE_SUBJECT_STARTERS)
+    ):
+        score += 12
+    if (
+        left.endswith(("中", "时", "后", "后面", "之后", "以前", "之前"))
+        and left_len >= 5
+        and right_len >= 4
+    ):
+        score += 7
+    if _ends_with_any(left, ("不足", "完成", "结束", "之后", "以后")) and right_len >= 4:
+        score += 7
+
     if nxt in CLOSING_QUOTES:
         score -= 8
     if prev in OPENING_QUOTES:
         score -= 12
     if prev in CN_GLUE_SUFFIX or nxt in CN_GLUE_PREFIX:
         score -= 10
+    if prev + nxt in CN_KEEP_TOGETHER_PAIRS:
+        score -= 24
+    if prev in CN_COVERB_OR_INCOMPLETE_ENDINGS or _ends_with_any(left, CN_COVERB_OR_INCOMPLETE_ENDINGS):
+        score -= 24
+    if _ends_with_any(left, CN_RESULT_COMPLEMENT_SUFFIXES):
+        score -= 30
+    if _ends_with_any(left, CN_MODAL_OR_INCOMPLETE_ENDINGS):
+        score -= 18
+    if prev in {"的", "地", "得"}:
+        score -= 18
+    if re.fullmatch(r"\d+(?:\.\d+)?(?:[%％A-Za-z]+)?", prev) and nxt == "的":
+        score -= 24
+    if left_tail in {"如果", "虽然", "因为", "由于"} or right_head.startswith(("的", "地", "得")):
+        score -= 18
+    if prev in CN_BAD_LINE_END:
+        score -= 8
+    if nxt in CN_BAD_LINE_START:
+        score -= 8
     if right_len == 1:
         score -= 20
     elif right_len == 2:
@@ -471,6 +670,162 @@ def _concat_caption_text(left: str, right: str) -> str:
     return f"{left} {right}" if needs_space else left + right
 
 
+def _has_cjk(text: str) -> bool:
+    return any("\u4e00" <= ch <= "\u9fff" for ch in text)
+
+
+def _is_ascii_caption_orphan(text: str) -> bool:
+    compact = text.replace(" ", "")
+    return (
+        bool(compact)
+        and " " not in text.strip()
+        and compact.isascii()
+        and any(ch.isalnum() for ch in compact)
+        and _visible_len(text) <= 8
+    )
+
+
+def _is_intentional_short_caption(text: str) -> bool:
+    """Allow compact but complete spoken beats to stand alone."""
+    if _visible_len(text) < 3:
+        return False
+    return _ends_with_any(text, CN_COMPLETE_SHORT_ENDINGS)
+
+
+def _ends_with_protected_caption_phrase(text: str) -> bool:
+    """Do not peel characters off known complete domain phrases."""
+    return any(
+        text.endswith(phrase)
+        for phrase in CAPTION_PROTECTED_PHRASES
+        if _visible_len(phrase) >= 3
+    )
+
+
+def _should_merge_adjacent_caption(left: str, right: str, max_len: int) -> bool:
+    """Merge subtitle fragments that read like a machine split.
+
+    This is deliberately conservative: it only merges when the combined visual
+    length still fits short-video captions, and it targets awkward starts such
+    as "和/但/再", single English brand words, or particles like "的/了".
+    """
+    if not left or not right:
+        return False
+    candidate = _concat_caption_text(left, right)
+    limit = max_len + (5 if _is_ascii_caption_orphan(left) else 3)
+    if _visible_len(candidate) > limit:
+        return False
+    if _is_ascii_caption_orphan(left):
+        return True
+    if left[-1:] + right[:1] in CN_KEEP_TOGETHER_PAIRS:
+        return True
+    if _ends_with_any(left, CN_RESULT_COMPLEMENT_SUFFIXES):
+        return True
+    if _ends_with_any(left, CN_MODAL_OR_INCOMPLETE_ENDINGS):
+        return True
+    if _visible_len(left) >= 4 and right[:1].isascii() and right[:1].isupper():
+        return False
+    if _starts_with_any(right, CN_BOUNDARY_STARTERS) and _visible_len(left) >= 5:
+        return False
+    if _starts_with_any(right, CN_WEAK_LINE_STARTERS):
+        return True
+    if right[:1] in CN_GLUE_PREFIX:
+        return True
+    if _ends_with_any(left, CN_COVERB_OR_INCOMPLETE_ENDINGS):
+        return True
+    if _has_cjk(left) and _visible_len(left) <= 4 and _visible_len(candidate) <= max_len + 2:
+        return True
+    return False
+
+
+def _move_leading_particle_to_previous(left: str, right: str, max_len: int) -> tuple[str, str] | None:
+    """Move leading particles such as "的故事" off the next cue when possible."""
+    if not left or not right or right[:1] not in CN_GLUE_PREFIX:
+        return None
+    best: tuple[str, str] | None = None
+    max_take = min(4, len(right) - 1)
+    for take in range(1, max_take + 1):
+        moved = right[:take]
+        remain = right[take:].strip()
+        if not remain or _visible_len(remain) < 3:
+            continue
+        candidate = _concat_caption_text(left, moved)
+        if _visible_len(candidate) <= max_len + 2:
+            best = (candidate, remain)
+    return best
+
+
+def _move_leading_connector_to_previous(left: str, right: str, max_len: int) -> tuple[str, str] | None:
+    """Avoid starting a cue with weak connectors like "和" when it fits."""
+    if not left or not right or right[:1] not in {"和", "与", "及", "或"}:
+        return None
+    moved_left = left + right[0]
+    trimmed_right = right[1:].strip()
+    if trimmed_right and _visible_len(trimmed_right) >= 3 and _visible_len(moved_left) <= max_len + 2:
+        return moved_left, trimmed_right
+    return None
+
+
+def _move_leading_location_phrase_to_previous(left: str, right: str, max_len: int) -> tuple[str, str] | None:
+    """Keep short location/domain phrases with their subject.
+
+    "开发者社区 / 在现金流上踩了刹车" reads like a machine split. If the
+    leading "在...上/里/中" phrase fits with the previous subject, move it
+    left and leave the action as the next cue.
+    """
+    if not left or not right.startswith("在"):
+        return None
+    tokens = _caption_tokens(right)
+    if len(tokens) < 4:
+        return None
+    best: tuple[str, str] | None = None
+    locative_endings = ("上", "里", "中", "内", "前", "后", "外")
+    for take in range(2, min(len(tokens), 7)):
+        moved = _join_caption_tokens(tokens[:take])
+        remain = _join_caption_tokens(tokens[take:]).strip()
+        if not remain or _visible_len(remain) < 3:
+            continue
+        if not moved.endswith(locative_endings):
+            continue
+        candidate = _concat_caption_text(left, moved)
+        if _visible_len(candidate) <= max_len + 2:
+            best = (candidate, remain)
+    return best
+
+
+def _move_trailing_suffix_to_next(left: str, right: str, max_len: int) -> tuple[str, str] | None:
+    """Move incomplete result complements such as "压到" to the next cue."""
+    if not left or not right:
+        return None
+    for suffix in sorted((*CN_RESULT_COMPLEMENT_SUFFIXES, *CN_TRAILING_PREFIX_TO_NEXT), key=len, reverse=True):
+        if not left.endswith(suffix):
+            continue
+        trimmed_left = left[:-len(suffix)].strip()
+        moved_right = suffix + right
+        if trimmed_left and _visible_len(trimmed_left) >= 3 and _visible_len(moved_right) <= max_len + 3:
+            return trimmed_left, moved_right
+    return None
+
+
+def _borrow_prefix_to_orphan(left: str, right: str, max_len: int) -> tuple[str, str] | None:
+    """Grow a tiny lead-in without swallowing the whole next subtitle."""
+    if not left or not right or (_visible_len(left) > 4 and not _is_ascii_caption_orphan(left)):
+        return None
+    if _starts_with_any(right, CN_BOUNDARY_STARTERS):
+        return None
+    right_tokens = _caption_tokens(right)
+    best: tuple[str, str] | None = None
+    limit = max_len + (1 if _is_ascii_caption_orphan(left) else 0)
+    for take in range(1, len(right_tokens)):
+        moved = _join_caption_tokens(right_tokens[:take])
+        remain = _join_caption_tokens(right_tokens[take:])
+        candidate = _concat_caption_text(left, moved)
+        if _visible_len(candidate) > limit:
+            break
+        if _visible_len(candidate) >= 5 and _visible_len(remain) >= 3:
+            best = (candidate, remain)
+    return best
+
+
 def _repair_orphan_caption_chunks(chunks: list[str], max_len: int) -> list[str]:
     """Avoid tiny dangling subtitle fragments like "这种10" or "员和"."""
     cleaned = [chunk.strip() for chunk in chunks if chunk.strip()]
@@ -478,12 +833,33 @@ def _repair_orphan_caption_chunks(chunks: list[str], max_len: int) -> list[str]:
     idx = 0
     while idx < len(cleaned):
         chunk = cleaned[idx]
-        is_orphan = _visible_len(chunk) <= 4 and not _is_punct(chunk)
+        is_orphan = (
+            (_visible_len(chunk) <= 4 or _is_ascii_caption_orphan(chunk))
+            and not _is_punct(chunk)
+            and not _is_intentional_short_caption(chunk)
+        )
         if is_orphan and idx + 1 < len(cleaned):
-            candidate = _concat_caption_text(chunk, cleaned[idx + 1])
-            if _visible_len(candidate) <= max_len + 2:
+            next_chunk = cleaned[idx + 1]
+            starts_new_acronym = bool(
+                _visible_len(chunk) >= 4
+                and next_chunk[:1].isascii()
+                and next_chunk[:1].isupper()
+            )
+            if _starts_with_any(next_chunk, CN_BOUNDARY_STARTERS) or starts_new_acronym:
+                repaired.append(chunk)
+                idx += 1
+                continue
+            candidate = _concat_caption_text(chunk, next_chunk)
+            next_has_ascii = any(ch.isascii() and ch.isalnum() for ch in next_chunk)
+            candidate_limit = max_len + (3 if next_has_ascii else 2)
+            if _visible_len(candidate) <= candidate_limit:
                 repaired.append(candidate)
                 idx += 2
+                continue
+            if borrowed := _borrow_prefix_to_orphan(chunk, next_chunk, max_len):
+                repaired.append(borrowed[0])
+                cleaned[idx + 1] = borrowed[1]
+                idx += 1
                 continue
         if is_orphan and repaired:
             candidate = _concat_caption_text(repaired[-1], chunk)
@@ -494,6 +870,191 @@ def _repair_orphan_caption_chunks(chunks: list[str], max_len: int) -> list[str]:
         repaired.append(chunk)
         idx += 1
     return repaired
+
+
+def _repair_bad_caption_boundaries(chunks: list[str], max_len: int) -> list[str]:
+    """Move one Chinese character when a common word was split across cues."""
+    repaired = [chunk.strip() for chunk in chunks if chunk.strip()]
+    idx = 0
+    while idx < len(repaired) - 1:
+        left = repaired[idx]
+        right = repaired[idx + 1]
+        if not left or not right:
+            idx += 1
+            continue
+        pair = left[-1] + right[0]
+        generic_bad_split = left[-1] in CN_BAD_LINE_END and right[0] in CN_BAD_LINE_START
+        word_split = pair in CN_KEEP_TOGETHER_PAIRS or (
+            generic_bad_split and not _ends_with_protected_caption_phrase(left)
+        )
+        if moved := _move_leading_particle_to_previous(left, right, max_len):
+            repaired[idx], repaired[idx + 1] = moved
+            idx = max(0, idx - 1)
+            continue
+        if moved := _move_leading_connector_to_previous(left, right, max_len):
+            repaired[idx], repaired[idx + 1] = moved
+            idx = max(0, idx - 1)
+            continue
+        if moved := _move_leading_location_phrase_to_previous(left, right, max_len):
+            repaired[idx], repaired[idx + 1] = moved
+            idx = max(0, idx - 1)
+            continue
+        if _should_merge_adjacent_caption(left, right, max_len):
+            repaired[idx] = _concat_caption_text(left, right)
+            del repaired[idx + 1]
+            idx = max(0, idx - 1)
+            continue
+        if moved := _move_trailing_suffix_to_next(left, right, max_len):
+            repaired[idx], repaired[idx + 1] = moved
+            idx = max(0, idx - 1)
+            continue
+        short_left = _visible_len(left) <= 4
+        if word_split or short_left:
+            prefix_moved = False
+            for prefix in CN_MOVE_PREFIXES_TO_PREVIOUS:
+                if right.startswith(prefix):
+                    moved_left = left + prefix
+                    trimmed_right = right[len(prefix):].strip()
+                    if trimmed_right and _visible_len(moved_left) <= max_len + 2 and _visible_len(trimmed_right) >= 3:
+                        repaired[idx] = moved_left
+                        repaired[idx + 1] = trimmed_right
+                        idx = max(0, idx - 1)
+                        prefix_moved = True
+                        break
+            if prefix_moved:
+                continue
+            if short_left and not word_split:
+                idx += 1
+                continue
+            moved_right = left[-1] + right
+            trimmed_left = left[:-1].strip()
+            if trimmed_left and _visible_len(trimmed_left) >= 3 and _visible_len(moved_right) <= max_len + 2:
+                repaired[idx] = trimmed_left
+                repaired[idx + 1] = moved_right
+                idx = max(0, idx - 1)
+                continue
+            moved_left = left + right[0]
+            trimmed_right = right[1:].strip()
+            if trimmed_right and _visible_len(moved_left) <= max_len + 2 and _visible_len(trimmed_right) >= 3:
+                repaired[idx] = moved_left
+                repaired[idx + 1] = trimmed_right
+                idx = max(0, idx - 1)
+                continue
+            idx += 1
+            continue
+        idx += 1
+    return [chunk for chunk in repaired if chunk]
+
+
+def _repair_caption_event_boundaries(
+    events: list[tuple[int, int, str]],
+    *,
+    max_len: int,
+) -> list[tuple[int, int, str]]:
+    """Repair text boundaries in word-timestamped events without moving time.
+
+    Word timestamps decide the timing windows, but the display text can still
+    split a common Chinese word across two adjacent cues, for example
+    "在反 / 复调用". This keeps the audio timing and only moves text between
+    adjacent cue labels.
+    """
+    repaired = [(start, end, str(text or "").strip()) for start, end, text in events if end > start and str(text or "").strip()]
+    idx = 0
+    while idx < len(repaired) - 1:
+        start, end, left = repaired[idx]
+        next_start, next_end, right = repaired[idx + 1]
+        if not left or not right:
+            idx += 1
+            continue
+        pair = left[-1] + right[0]
+        generic_bad_split = left[-1] in CN_BAD_LINE_END and right[0] in CN_BAD_LINE_START
+        word_split = pair in CN_KEEP_TOGETHER_PAIRS or (
+            generic_bad_split and not _ends_with_protected_caption_phrase(left)
+        )
+        if moved := _move_leading_particle_to_previous(left, right, max_len):
+            repaired[idx] = (start, end, moved[0])
+            repaired[idx + 1] = (next_start, next_end, moved[1])
+            idx = max(0, idx - 1)
+            continue
+        if moved := _move_leading_connector_to_previous(left, right, max_len):
+            repaired[idx] = (start, end, moved[0])
+            repaired[idx + 1] = (next_start, next_end, moved[1])
+            idx = max(0, idx - 1)
+            continue
+        if moved := _move_leading_location_phrase_to_previous(left, right, max_len):
+            repaired[idx] = (start, end, moved[0])
+            repaired[idx + 1] = (next_start, next_end, moved[1])
+            idx = max(0, idx - 1)
+            continue
+        if _should_merge_adjacent_caption(left, right, max_len):
+            repaired[idx] = (start, next_end, _concat_caption_text(left, right))
+            del repaired[idx + 1]
+            idx = max(0, idx - 1)
+            continue
+        if moved := _move_trailing_suffix_to_next(left, right, max_len):
+            repaired[idx] = (start, end, moved[0])
+            repaired[idx + 1] = (next_start, next_end, moved[1])
+            idx = max(0, idx - 1)
+            continue
+        short_left = _visible_len(left) <= 4
+        if word_split or short_left:
+            prefix_moved = False
+            for prefix in CN_MOVE_PREFIXES_TO_PREVIOUS:
+                if right.startswith(prefix):
+                    moved_left = left + prefix
+                    trimmed_right = right[len(prefix):].strip()
+                    if trimmed_right and _visible_len(moved_left) <= max_len + 2 and _visible_len(trimmed_right) >= 3:
+                        repaired[idx] = (start, end, moved_left)
+                        repaired[idx + 1] = (next_start, next_end, trimmed_right)
+                        idx = max(0, idx - 1)
+                        prefix_moved = True
+                        break
+            if prefix_moved:
+                continue
+            if short_left and not word_split:
+                idx += 1
+                continue
+            moved_right = left[-1] + right
+            trimmed_left = left[:-1].strip()
+            if trimmed_left and _visible_len(trimmed_left) >= 3 and _visible_len(moved_right) <= max_len + 2:
+                repaired[idx] = (start, end, trimmed_left)
+                repaired[idx + 1] = (next_start, next_end, moved_right)
+                idx = max(0, idx - 1)
+                continue
+            moved_left = left + right[0]
+            trimmed_right = right[1:].strip()
+            if trimmed_right and _visible_len(moved_left) <= max_len + 2 and _visible_len(trimmed_right) >= 3:
+                repaired[idx] = (start, end, moved_left)
+                repaired[idx + 1] = (next_start, next_end, trimmed_right)
+                idx = max(0, idx - 1)
+                continue
+            idx += 1
+            continue
+        idx += 1
+    return repaired
+
+def _split_internal_turning_point_chunks(chunks: list[str], max_len: int) -> list[str]:
+    """Split chunks that swallowed contrast markers after punctuation cleanup."""
+    markers = ("而是", "但是", "所以")
+    out: list[str] = []
+    for chunk in [c.strip() for c in chunks if c.strip()]:
+        split_done = False
+        if _visible_len(chunk) >= max(8, max_len - 2):
+            for marker in markers:
+                pos = chunk.find(marker)
+                if pos <= 1:
+                    continue
+                if marker == "但是" and chunk[pos:].startswith(("但是前", "但是后")):
+                    continue
+                left = chunk[:pos].strip()
+                right = chunk[pos:].strip()
+                if _visible_len(left) >= 3 and _visible_len(right) >= 3:
+                    out.extend([left, right])
+                    split_done = True
+                    break
+        if not split_done:
+            out.append(chunk)
+    return out
 
 
 def _chunk_caption_text(text: str, max_len: int = 10) -> list[str]:
@@ -525,6 +1086,11 @@ def _chunk_caption_text(text: str, max_len: int = 10) -> list[str]:
         split = [_join_caption_tokens(piece) for piece in _split_long_caption_tokens(_caption_tokens(chunk), max_len)]
         out.extend(split)
     cleaned = [clean for chunk in out if (clean := _strip_caption_output_punctuation(chunk))]
+    cleaned = _repair_bad_caption_boundaries(cleaned, max_len)
+    cleaned = _split_internal_turning_point_chunks(cleaned, max_len)
+    cleaned = _repair_orphan_caption_chunks(cleaned, max_len)
+    cleaned = _repair_bad_caption_boundaries(cleaned, max_len)
+    cleaned = _split_internal_turning_point_chunks(cleaned, max_len)
     return _repair_orphan_caption_chunks(cleaned, max_len)
 
 
@@ -563,16 +1129,47 @@ def _word_timestamps_enabled(state: PipiState) -> bool:
 
 def _word_timestamp_options(state: PipiState) -> dict:
     cfg = _subtitle_config(state)
+    backend = str(
+        cfg.get("alignment_backend")
+        or cfg.get("backend")
+        or os.getenv("PIPI_SUBTITLE_ALIGNMENT_BACKEND", "faster_whisper")
+    )
     return {
+        "backend": backend,
+        "fallback_backend": str(
+            cfg.get("alignment_fallback_backend")
+            or os.getenv("PIPI_SUBTITLE_ALIGNMENT_FALLBACK", "faster_whisper")
+        ),
         "language": str(cfg.get("whisper_language") or os.getenv("PIPI_WHISPER_LANGUAGE", "zh")),
         "timeout_seconds": float(cfg.get("whisper_timeout_seconds") or os.getenv("PIPI_WHISPER_TIMEOUT_SECONDS", "45")),
-        "model_name": str(cfg.get("whisper_model") or os.getenv("PIPI_WHISPER_MODEL", "tiny")),
+        "model_name": str(cfg.get("whisper_model") or os.getenv("PIPI_WHISPER_MODEL", "small")),
         "device": str(cfg.get("whisper_device") or os.getenv("PIPI_WHISPER_DEVICE", "cpu")),
         "compute_type": str(cfg.get("whisper_compute_type") or os.getenv("PIPI_WHISPER_COMPUTE_TYPE", "int8")),
         "max_len": int(cfg.get("max_chars") or 10),
-        "pause_ms": int(cfg.get("pause_ms") or 360),
-        "min_event_ms": int(cfg.get("min_event_ms") or 420),
+        "pause_ms": int(cfg.get("pause_ms") or 300),
+        "min_event_ms": int(cfg.get("min_event_ms") or 520),
+        "max_event_ms": int(cfg.get("max_event_ms") or 2200),
+        "stable_ts_options": dict(cfg.get("stable_ts") or {}),
+        "whisperx_options": dict(cfg.get("whisperx") or {}),
     }
+
+
+def _segment_visual_context(state: PipiState, segment_id: str) -> str:
+    storyboard = state.storyboard
+    if not storyboard:
+        return "default"
+    engines = {
+        str(getattr(shot, "visual_engine", "") or "")
+        for shot in storyboard.shots
+        if getattr(shot, "segment_id", None) == segment_id
+    }
+    if engines & {"screenshot", "screen_capture"}:
+        return "screenshot"
+    if engines & {"broll", "clip_search", "open_video"}:
+        return "video"
+    if engines & {"animation", "code_video", "html_anim"}:
+        return "data-card"
+    return "default"
 
 
 def _join_word_text(words: list[dict]) -> str:
@@ -718,6 +1315,15 @@ def _script_caption_events_from_word_timings(
     windows = [(start, end) for start, end, _text in timing_windows if end > start]
     if not windows:
         return []
+
+    def by_speech_span() -> list[tuple[int, int, str]]:
+        return _repair_caption_event_boundaries(_split_duration_by_weights(
+            max(segment_start_ms, windows[0][0]),
+            min(segment_start_ms + segment_duration_ms, windows[-1][1]),
+            chunks,
+            min_event_ms=min_event_ms,
+        ), max_len=max_len)
+
     if len(windows) >= len(chunks):
         out: list[tuple[int, int, str]] = []
         for idx, chunk in enumerate(chunks):
@@ -728,7 +1334,12 @@ def _script_caption_events_from_word_timings(
             end = windows[end_idx - 1][1]
             if end > start:
                 out.append((start, end, chunk))
-        return out
+        if any(
+            _visible_len(text) >= 8 and (end - start) / max(1, _visible_len(text)) < 80
+            for start, end, text in out
+        ):
+            return by_speech_span()
+        return _repair_caption_event_boundaries(out, max_len=max_len)
 
     out: list[tuple[int, int, str]] = []
     chunk_cursor = 0
@@ -749,7 +1360,12 @@ def _script_caption_events_from_word_timings(
                 min_event_ms=min_event_ms,
             )
         )
-    return out
+    if any(
+        _visible_len(text) >= 8 and (end - start) / max(1, _visible_len(text)) < 80
+        for start, end, text in out
+    ):
+        return by_speech_span()
+    return _repair_caption_event_boundaries(out, max_len=max_len)
 
 
 def _caption_pos_override(width: int, height: int, style: str, y_ratio: float = MAIN_CAPTION_Y_RATIO) -> str:
@@ -838,8 +1454,19 @@ def build_ass_from_state(state: PipiState, out_path: Path) -> Path:
     voice_by_seg = {vc.segment_id: vc for vc in state.voice_clips}
     use_whisper = _word_timestamps_enabled(state)
     whisper_options = _word_timestamp_options(state)
+    segmenter_config = SubtitleSegmenterConfig(
+        max_chars=whisper_options["max_len"],
+        pause_ms=whisper_options["pause_ms"],
+        min_event_ms=whisper_options["min_event_ms"],
+        max_event_ms=whisper_options["max_event_ms"],
+    )
     word_segments = 0
+    cached_word_segments = 0
     fallback_segments = 0
+    tts_display_mismatch_segments = 0
+    reason_counts: dict[str, int] = {}
+    visual_context_counts: dict[str, int] = {}
+    readability_issue_records: list[dict] = []
 
     accent_hex = state.brand.get("visual_brand", {}).get("colors", {}).get("accent", "#FFD60A")
     accent_ass = _hex_to_ass(accent_hex)
@@ -856,6 +1483,11 @@ def build_ass_from_state(state: PipiState, out_path: Path) -> Path:
         trailing_gap_ms = 0 if is_last_script_segment else gap_ms
         duration = vc.duration
         duration_ms = int(duration * 1000)
+        authored_display_text = getattr(vc, "display_text", "") or vc.text or seg.text
+        subtitle_text = getattr(vc, "subtitle_text", "") or authored_display_text
+        tts_text = getattr(vc, "tts_text", "") or subtitle_text
+        if tts_text != subtitle_text:
+            tts_display_mismatch_segments += 1
 
         if seg.caption_style == "fullscreen":
             style = "fullscreen"
@@ -866,14 +1498,25 @@ def build_ass_from_state(state: PipiState, out_path: Path) -> Path:
 
         words: list[dict] = []
         if use_whisper and vc:
-            words = _word_timestamps_whisper(
-                vc.audio_path,
-                language=whisper_options["language"],
-                timeout_seconds=whisper_options["timeout_seconds"],
-                model_name=whisper_options["model_name"],
-                device=whisper_options["device"],
-                compute_type=whisper_options["compute_type"],
-            )
+            if vc.word_timestamps:
+                words = [dict(word) for word in vc.word_timestamps]
+                cached_word_segments += 1
+            else:
+                align_language = _alignment_language_for_clip(vc, whisper_options["language"])
+                words = _word_timestamps_whisper(
+                    vc.audio_path,
+                    language=align_language,
+                    timeout_seconds=whisper_options["timeout_seconds"],
+                    model_name=whisper_options["model_name"],
+                    device=whisper_options["device"],
+                    compute_type=whisper_options["compute_type"],
+                    backend=whisper_options["backend"],
+                    fallback_backend=whisper_options["fallback_backend"],
+                    stable_ts_options=whisper_options["stable_ts_options"],
+                    whisperx_options=whisper_options["whisperx_options"],
+                )
+                if words:
+                    vc.word_timestamps = [dict(word) for word in words]
 
         usable_words = False
         if words:
@@ -882,42 +1525,28 @@ def build_ass_from_state(state: PipiState, out_path: Path) -> Path:
             covered_ms = max(0, last_word_ms - first_word_ms)
             usable_words = first_word_ms <= 700 and covered_ms >= duration_ms * 0.65
 
-        if usable_words:
-            timing_windows = _word_caption_events(
-                words,
-                segment_start_ms=cursor_ms,
-                segment_duration_ms=duration_ms,
-                max_len=whisper_options["max_len"],
-                pause_ms=whisper_options["pause_ms"],
-                min_event_ms=whisper_options["min_event_ms"],
-            )
-            group_events = _script_caption_events_from_word_timings(
-                seg.text,
-                timing_windows,
-                segment_start_ms=cursor_ms,
-                segment_duration_ms=duration_ms,
-                max_len=whisper_options["max_len"],
-                min_event_ms=whisper_options["min_event_ms"],
-            )
-            if not group_events:
-                usable_words = False
-        if usable_words:
+        visual_context = _segment_visual_context(state, seg.seg_id)
+        visual_context_counts[visual_context] = visual_context_counts.get(visual_context, 0) + 1
+        cues = segment_subtitles(
+            script_text=subtitle_text,
+            word_timestamps=words if usable_words else [],
+            segment_start_ms=cursor_ms,
+            segment_duration_ms=duration_ms,
+            config=segmenter_config,
+            visual_context=visual_context,  # type: ignore[arg-type]
+        )
+        if usable_words and any("word_timestamps" in cue.reason for cue in cues):
             word_segments += 1
-            for start, end, text in group_events:
-                _append_caption_event(
-                    subs, start=start, end=end, text=text, style=style,
-                    accent_ass=accent_ass, width=width, height=height, y_ratio=caption_y,
-                )
         else:
-            # 兜底：按词组切 + 全段连续覆盖，避免某段语音没有字幕。
             fallback_segments += 1
-            _append_fallback_caption_events(
-                subs, text=seg.text, style=style, start_ms=cursor_ms,
-                duration_ms=duration_ms, accent_ass=accent_ass,
-                width=width, height=height, y_ratio=caption_y,
-                max_len=whisper_options["max_len"],
-                min_event_ms=whisper_options["min_event_ms"],
+
+        for cue in cues:
+            reason_counts[cue.reason] = reason_counts.get(cue.reason, 0) + 1
+            _append_caption_event(
+                subs, start=cue.start_ms, end=cue.end_ms, text=cue.text, style=style,
+                accent_ass=accent_ass, width=width, height=height, y_ratio=caption_y,
             )
+        readability_issue_records.extend(segmenter_readability_issues(cues, segmenter_config))
 
         cursor_ms += duration_ms + trailing_gap_ms
 
@@ -929,11 +1558,21 @@ def build_ass_from_state(state: PipiState, out_path: Path) -> Path:
         chosen={
             "word_timestamps_enabled": use_whisper,
             "word_timestamp_segments": word_segments,
+            "cached_word_timestamp_segments": cached_word_segments,
             "fallback_segments": fallback_segments,
             "events": len(subs.events),
             "whisper_model": whisper_options["model_name"] if use_whisper else None,
+            "segmenter": "rendering.subtitle_segmenter",
+            "reason_counts": reason_counts,
+            "visual_context_counts": visual_context_counts,
+            "readability_issue_count": len(readability_issue_records),
+            "readability_issues_sample": readability_issue_records[:6],
+            "tts_display_mismatch_segments": tts_display_mismatch_segments,
+            "alignment_backend_requested": whisper_options["backend"] if use_whisper else None,
+            "alignment_backend_used": getattr(_word_timestamps_whisper, "last_backend", "") if use_whisper else None,
+            "alignment_attempts": getattr(_word_timestamps_whisper, "last_attempts", [])[:6] if use_whisper else [],
         },
-        rationale="优先使用 faster-whisper 词级时间戳；不可用或覆盖不足时回落到脚本文本断句。",
+        rationale="字幕导演先按词级时间戳、停顿、保护词和画面类型切 cue；ASS 层只负责样式和位置。",
         confidence=0.85 if word_segments else 0.45,
     )
     return out_path

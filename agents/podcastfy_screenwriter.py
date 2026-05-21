@@ -27,6 +27,8 @@ def _clean(text: object, limit: int = 120) -> str:
 
 def _source_name(url: str) -> str:
     host = re.sub(r"^www\.", "", re.sub(r"^https?://", "", url or "").split("/", 1)[0])
+    if "youtube" in host or "youtu.be" in host:
+        return "视频来源"
     if "arxiv" in host:
         return "论文"
     if "huggingface" in host:
@@ -40,6 +42,14 @@ def _source_name(url: str) -> str:
     if "github" in host:
         return "GitHub"
     return host or "资料页"
+
+
+def _unit_label(unit: dict[str, Any]) -> str:
+    title = _unit_title(unit)
+    source = _source_name(str(unit.get("source_url") or ""))
+    if (source == "视频来源" or "." in source or source == "资料页") and title and title != source:
+        return title
+    return source
 
 
 def _unit_title(unit: dict[str, Any]) -> str:
@@ -63,7 +73,7 @@ def _unit_claim(unit: dict[str, Any]) -> str:
         return "开发者吐槽从轮播图变成 AI 聊天机器人，说明需求侧也在被 AI 快速重写。"
     if "benchmark" in lower or "leaderboard" in lower:
         return "基准测试争议说明，模型排名不等于真实可用，评价体系本身也在被重新审视。"
-    return f"{_source_name(str(unit.get('source_url') or ''))} 这条资料真正值得看的是：{title}。"
+    return f"这条资料真正值得看的是：{title}。"
 
 
 def _core_summary(state: PipiState) -> str:
@@ -101,7 +111,7 @@ def _hook(state: PipiState, summary: str) -> str:
         hook = shorten_hook_text(_clean(hook, 32))
         if 6 <= len(hook.strip("！!?？。 ")) <= 20 and "你猜" not in hook:
             return hook
-    return "今天AI不是在凑热闹！"
+    return "别被标题骗了！"
 
 
 def _speaker(order: int, state: PipiState) -> str:
@@ -207,7 +217,7 @@ def build_script_payload(state: PipiState, error: Exception | None = None) -> di
     purposes = ["evidence", "evidence", "main_info", "counter", "evidence", "utility", "counter", "main_info"]
     for idx, unit in enumerate(chosen_units, start=1):
         claim = _unit_claim(unit)
-        label = _source_name(str(unit.get("source_url") or ""))
+        label = _unit_label(unit)
         prefix = "先看" if idx == 1 else "再看" if idx == 2 else "第三个信号来自" if idx == 3 else "反过来看"
         rows.append(
             {

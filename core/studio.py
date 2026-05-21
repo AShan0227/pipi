@@ -1,9 +1,9 @@
 """LangGraph 主编排 - Pipi 工作室的"项目管理"
 
 Pipeline:
-  scout → trend → researcher → material_scout → material_indexer → script_planner →
+  scout → trend → researcher → material_scout → asset_scout → material_indexer → script_planner →
   screenwriter → script_editor → audience → hook_engineer → material_curator → material_backfill →
-  material_reindex → material_recurator → director → voice → visual → editor → critic → publisher
+  material_reindex → material_recurator → director → quality_repair → voice → visual → editor → critic → publisher
 
 每个节点是一个 agent。状态在节点之间流动 (PipiState)。
 关键节点支持 checkpoint，可暂停等用户输入。
@@ -16,6 +16,7 @@ from typing import Any, Callable
 
 import yaml
 
+from core.pipeline_profile import apply_pipeline_profile
 from core.state import PipiState, utcnow
 from telemetry import get_logger
 
@@ -26,8 +27,8 @@ def load_yaml(path: Path) -> dict:
     return yaml.safe_load(path.read_text(encoding="utf-8"))
 
 
-def load_config(config_dir: Path) -> tuple[dict, dict]:
-    studio = load_yaml(config_dir / "studio.yaml")
+def load_config(config_dir: Path, profile: str | None = None) -> tuple[dict, dict]:
+    studio = apply_pipeline_profile(load_yaml(config_dir / "studio.yaml"), profile)
     brand = load_yaml(config_dir / "brand.yaml")
     return studio, brand
 
@@ -89,9 +90,10 @@ def build_graph():
     from langgraph.graph import END, START, StateGraph
 
     from agents import (
-        producer, scout, trend, researcher, material_scout, material_indexer,
-        visual_treatment, script_planner, screenwriter, script_editor, audience,
-        hook_engineer, material_curator, material_backfill, director, editor, critic, vision_critic, publisher,
+        producer, scout, trend, researcher, material_scout, asset_scout, material_indexer,
+        visual_treatment, script_planner, screenwriter, duo_conversation_planner, script_editor, audience,
+        hook_engineer, material_curator, material_backfill, director, quality_repair,
+        motion_prompt_planner, motion_designer, editor, critic, vision_critic, publisher,
     )
     from expression.voice.engine import voice_pipeline
     from expression.visual.engine import visual_pipeline
@@ -103,10 +105,12 @@ def build_graph():
     graph.add_node("trend", _wrap(trend.run, "trend"))
     graph.add_node("researcher", _wrap(researcher.run, "researcher"))
     graph.add_node("material_scout", _wrap(material_scout.run, "material_scout"))
+    graph.add_node("asset_scout", _wrap(asset_scout.run, "asset_scout"))
     graph.add_node("material_indexer", _wrap(material_indexer.run, "material_indexer"))
     graph.add_node("visual_treatment", _wrap(visual_treatment.run, "visual_treatment"))
     graph.add_node("script_planner", _wrap(script_planner.run, "script_planner"))
     graph.add_node("screenwriter", _wrap(screenwriter.run, "screenwriter"))
+    graph.add_node("duo_conversation_planner", _wrap(duo_conversation_planner.run, "duo_conversation_planner"))
     graph.add_node("script_editor", _wrap(script_editor.run, "script_editor"))
     graph.add_node("audience", _wrap(audience.run, "audience"))
     graph.add_node("hook_engineer", _wrap(hook_engineer.run, "hook_engineer"))
@@ -115,6 +119,9 @@ def build_graph():
     graph.add_node("material_reindex", _wrap(material_indexer.run, "material_reindex"))
     graph.add_node("material_recurator", _wrap(material_curator.run, "material_recurator"))
     graph.add_node("director", _wrap(director.run, "director"))
+    graph.add_node("quality_repair", _wrap(quality_repair.run, "quality_repair"))
+    graph.add_node("motion_prompt_planner", _wrap(motion_prompt_planner.run, "motion_prompt_planner"))
+    graph.add_node("motion_designer", _wrap(motion_designer.run, "motion_designer"))
     graph.add_node("voice", _wrap(voice_pipeline, "voice"))
     graph.add_node("visual", _wrap(visual_pipeline, "visual"))
     graph.add_node("editor", _wrap(editor.run, "editor"))
@@ -128,11 +135,13 @@ def build_graph():
     graph.add_edge("scout", "trend")
     graph.add_edge("trend", "researcher")
     graph.add_edge("researcher", "material_scout")
-    graph.add_edge("material_scout", "material_indexer")
+    graph.add_edge("material_scout", "asset_scout")
+    graph.add_edge("asset_scout", "material_indexer")
     graph.add_edge("material_indexer", "visual_treatment")
     graph.add_edge("visual_treatment", "script_planner")
     graph.add_edge("script_planner", "screenwriter")
-    graph.add_edge("screenwriter", "script_editor")
+    graph.add_edge("screenwriter", "duo_conversation_planner")
+    graph.add_edge("duo_conversation_planner", "script_editor")
     graph.add_edge("script_editor", "audience")
     graph.add_edge("audience", "hook_engineer")
     graph.add_edge("hook_engineer", "material_curator")
@@ -140,7 +149,10 @@ def build_graph():
     graph.add_edge("material_backfill", "material_reindex")
     graph.add_edge("material_reindex", "material_recurator")
     graph.add_edge("material_recurator", "director")
-    graph.add_edge("director", "voice")
+    graph.add_edge("director", "quality_repair")
+    graph.add_edge("quality_repair", "motion_prompt_planner")
+    graph.add_edge("motion_prompt_planner", "motion_designer")
+    graph.add_edge("motion_designer", "voice")
     graph.add_edge("voice", "visual")
     graph.add_edge("visual", "editor")
     graph.add_edge("editor", "critic")
@@ -160,7 +172,14 @@ class Studio:
         self.data_dir = self.root / "data"
         self.runs_dir = self.data_dir / "runs"
         self.runs_dir.mkdir(parents=True, exist_ok=True)
-        self.studio_cfg, self.brand_cfg = load_config(self.config_dir)
+        self._base_studio_cfg = load_yaml(self.config_dir / "studio.yaml")
+        self.studio_cfg = apply_pipeline_profile(self._base_studio_cfg)
+        self.brand_cfg = load_yaml(self.config_dir / "brand.yaml")
+
+    def set_profile(self, profile: str | None) -> dict:
+        """Switch runtime profile without mutating the YAML baseline."""
+        self.studio_cfg = apply_pipeline_profile(self._base_studio_cfg, profile)
+        return self.studio_cfg
 
     def make_state(
         self,
@@ -168,8 +187,12 @@ class Studio:
         platforms: list[str] | None = None,
         aspect: str | None = None,
         length: int | None = None,
+        content_language: str | None = None,
         dialogue_mode: str | None = None,
     ) -> PipiState:
+        language = str(content_language or "auto").lower().strip()
+        if language not in {"auto", "zh", "en", "mixed"}:
+            language = "auto"
         return PipiState(
             config=self.studio_cfg,
             brand=self.brand_cfg,
@@ -177,6 +200,7 @@ class Studio:
             target_platforms=platforms or self.studio_cfg["publishing"]["default_platforms"],
             target_aspect=aspect or self.studio_cfg["output"]["default_aspect"],
             target_length_seconds=length or self.studio_cfg["output"]["default_length_seconds"],
+            content_language=language,
             dialogue_mode=dialogue_mode or self.studio_cfg["expression"]["default_mode"],
             dialogue_mode_locked=dialogue_mode is not None,
         )

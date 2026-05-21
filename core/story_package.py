@@ -14,6 +14,14 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from core.footage_policy import (
+    action_units_from_metadata,
+    normalize_material_role,
+    normalize_source_audio_policy,
+    preferred_action_unit,
+    role_for_asset_kind,
+    source_audio_policy_for_role,
+)
 from core.state import MaterialAsset, PipiState, Segment
 
 
@@ -200,21 +208,25 @@ def _fallback_animation_for_need(need: dict[str, Any]) -> dict[str, Any]:
     purpose = (need.get("purpose") or "").lower()
     preferred = set(need.get("preferred_asset_kinds") or [])
     if "animation_data" in preferred or purpose in {"data", "number", "metric"}:
-        component = "data_card"
-        kicker = "关键数字"
-    elif purpose in {"setup", "evidence", "reveal", "main_info", "counter"}:
-        component = "process_card"
-        kicker = "证据脉络"
-    else:
-        component = "transition_card"
-        kicker = "信息推进"
+        return {
+            "engine": "animation",
+            "component": "data_card",
+            "kicker": "关键数字",
+            "title_seed": _compact(need.get("visual_hint") or need.get("text") or "关键数字", 48),
+            "body_policy": "metrics_only",
+            "forbidden": ["不要把整段口播正文做成画面文字", "不要展示内部流程词"],
+        }
     return {
-        "engine": "html_anim",
-        "component": component,
-        "kicker": kicker,
+        "engine": "image_motion",
+        "component": "no_text_bridge",
+        "kicker": "",
         "title_seed": _compact(need.get("visual_hint") or need.get("text") or "这一段的重点", 48),
-        "body_policy": "keywords_and_metrics_only",
-        "forbidden": ["不要把整段口播正文做成画面文字", "不要展示内部流程词"],
+        "body_policy": "no_public_text",
+        "forbidden": [
+            "不要把整段口播正文做成画面文字",
+            "不要展示内部流程词",
+            "不要生成 process_card / transition_card / material_gap_card",
+        ],
     }
 
 
@@ -329,6 +341,10 @@ def _animation_available_for_need(state: PipiState, need: dict[str, Any]) -> dic
         "title": str(pack.animation_data[0].get("title") or pack.animation_data[0].get("chart") or "数据动画"),
         "local_path": "",
         "source_url": "",
+        "material_role": "data_source",
+        "source_audio_policy": "mute",
+        "action_unit_id": "",
+        "action_units": [],
     }
 
 
@@ -373,6 +389,15 @@ def _match_assets_for_need(state: PipiState, need: dict[str, Any]) -> list[dict[
             score = _overlap_score(need["query"], _asset_text(asset)) * 0.3
         if score <= 0.08:
             continue
+        material_role = normalize_material_role(
+            meta.get("material_role"),
+            default=role_for_asset_kind(asset.kind, purpose=need.get("purpose")),
+        )
+        audio_policy = normalize_source_audio_policy(
+            meta.get("source_audio_policy") or meta.get("audio_policy"),
+            default=source_audio_policy_for_role(material_role),
+        )
+        action_unit = preferred_action_unit(meta)
         matches.append(
             {
                 "asset_id": asset.asset_id,
@@ -382,6 +407,10 @@ def _match_assets_for_need(state: PipiState, need: dict[str, Any]) -> list[dict[
                 "title": asset.title,
                 "local_path": asset.local_path or "",
                 "source_url": asset.source_url,
+                "material_role": material_role,
+                "source_audio_policy": audio_policy,
+                "action_unit_id": str((action_unit or {}).get("unit_id") or ""),
+                "action_units": action_units_from_metadata(meta)[:3],
             }
         )
 
@@ -398,6 +427,36 @@ def _coverage_status(need: dict[str, Any], matches: list[dict[str, Any]]) -> str
     if strong["kind"] in {"semantic_clip", "video_clip", "open_video", "web_screenshot", "animation_data"}:
         return "covered"
     return "partial"
+
+
+def _needs_claim_lineage(need: dict[str, Any]) -> bool:
+    return bool(need.get("real_material_required")) and str(need.get("purpose") or "").lower() in {
+        "hook",
+        "setup",
+        "reveal",
+        "evidence",
+        "main_info",
+        "data",
+        "counter",
+    }
+
+
+def _claim_lineage_status(segment: Segment | None) -> dict[str, Any]:
+    if segment is None:
+        return {"required": False, "supported": True, "support_level": "", "material_ids": [], "source_urls": []}
+    lineage = segment.claim_lineage
+    material_ids = list(segment.material_ids or [])
+    source_urls = list(segment.source_urls or [])
+    evidence_ids = list(segment.evidence_ids or [])
+    support_level = str(getattr(lineage, "support_level", "") or "")
+    supported = bool(material_ids or source_urls or evidence_ids) and support_level != "unsupported"
+    return {
+        "required": True,
+        "supported": supported,
+        "support_level": support_level or "unsupported",
+        "material_ids": material_ids,
+        "source_urls": source_urls,
+    }
 
 
 def _source_candidates_for_need(state: PipiState, need: dict[str, Any]) -> list[dict[str, str]]:
@@ -508,6 +567,7 @@ def build_story_package(state: PipiState) -> dict[str, Any]:
     script = state.final_script
     topic_keywords = topic.keywords if topic else []
     needs = [_need_from_segment(seg, topic_keywords) for seg in (script.segments if script else [])]
+    segments_by_id = {seg.seg_id: seg for seg in (script.segments if script else [])}
     backfill_requests: list[dict[str, Any]] = []
     ai_video_placeholders: list[dict[str, Any]] = []
     scene_material_plan: list[dict[str, Any]] = []
@@ -515,7 +575,17 @@ def build_story_package(state: PipiState) -> dict[str, Any]:
     for need in needs:
         matches = _match_assets_for_need(state, need)
         need["matched_assets"] = matches
-        need["coverage_status"] = _coverage_status(need, matches)
+        coverage_status = _coverage_status(need, matches)
+        lineage_status = _claim_lineage_status(segments_by_id.get(str(need.get("segment_id") or "")))
+        lineage_status["required"] = _needs_claim_lineage(need)
+        if lineage_status["required"] and not lineage_status["supported"]:
+            # A segment can have a visually plausible clip but still be unsafe
+            # as a factual claim if the script was never rebound to that
+            # material. Keep this as a backfill/rebind gap instead of letting
+            # the director assume the sentence is fully supported.
+            coverage_status = "partial" if matches else "missing"
+        need["claim_lineage"] = lineage_status
+        need["coverage_status"] = coverage_status
         plan = _scene_material_plan(state, need)
         scene_material_plan.append(plan)
         need["scene_id"] = plan["scene_id"]

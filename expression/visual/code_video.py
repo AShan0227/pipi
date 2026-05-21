@@ -21,6 +21,8 @@ from PIL import Image, ImageDraw, ImageFont
 from core.state import PipiState, Shot
 from core.visual_spec import VisualSpec, compact_text, parse_visual_spec, public_visual_spec
 
+ALLOWED_COMPONENTS = {"data_card", "timeline_card"}
+
 FONT_CANDIDATES = [
     os.getenv("PIPI_TITLE_FONT", ""),
     "/System/Library/Fonts/PingFang.ttc",
@@ -62,6 +64,33 @@ def _is_data_card(text: str) -> bool:
     )
 
 
+def _render_black_hold(shot: Shot, out_path: str, state: PipiState) -> str:
+    from expression.visual import blank
+
+    blank.render(shot, out_path, state)
+    shot.asset_status = "ready_text_card_disabled_blank"
+    shot.caption_overlay = ""
+    return out_path
+
+
+def _can_render_code_card(shot: Shot, spec: VisualSpec | None) -> bool:
+    visible = " ".join(
+        str(part or "")
+        for part in [
+            shot.caption_overlay,
+            shot.visual_prompt,
+            spec.title if spec else "",
+            spec.subtitle if spec else "",
+            spec.body if spec else "",
+            " ".join(f"{k} {v}" for k, v in ((spec.metrics or {}) if spec else {}).items()),
+            " ".join(str(item or "") for item in ((spec.items or []) if spec else [])),
+        ]
+    )
+    if spec:
+        return spec.component in ALLOWED_COMPONENTS and _is_data_card(visible)
+    return _is_data_card(visible)
+
+
 def render(shot: Shot, out_path: str, state: PipiState, force_fallback: bool = False) -> str:
     """渲染卡片
     - 优先画 caption_overlay 中的"数据/数字"内容（不画段落原文）
@@ -80,6 +109,8 @@ def render(shot: Shot, out_path: str, state: PipiState, force_fallback: bool = F
     primary = _hex(colors.get("primary", "#FF3B30"))
 
     spec = parse_visual_spec(shot.visual_prompt)
+    if force_fallback or not _can_render_code_card(shot, spec):
+        return _render_black_hold(shot, out_path, state)
 
     # 取 caption_overlay 优先；fallback 时用 visual_prompt/segment id 生成明确卡片，不留空画面。
     caption = (shot.caption_overlay or "").strip()
@@ -233,9 +264,12 @@ def _wrap_text(text: str, font, max_w: int, draw) -> list[str]:
     for token in _wrap_tokens(text):
         sep = "" if _is_cjk_token(token) or not cur or cur.endswith((" ", "/", "-")) else " "
         test = cur + sep + token if cur else token
-        if _text_w(test, font, draw) > max_w and cur:
-            lines.append(cur)
-            cur = token
+        if _text_w(test, font, draw) > max_w:
+            if cur:
+                lines.append(cur)
+                cur = token
+            else:
+                cur = token
             if _text_w(cur, font, draw) > max_w:
                 pieces = _split_overwide_token(cur, font, max_w, draw)
                 lines.extend(pieces[:-1])

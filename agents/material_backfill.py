@@ -22,6 +22,7 @@ from agents.material_scout import (
     _clean_media_query_for_search,
     _material_cache_root,
     _open_media_assets_with_runtime as _scout_open_media_assets,
+    _query_specificity,
     _probe_video_query_with_runtime,
     _sync_research_pack,
     _warm_screenshot_asset,
@@ -55,6 +56,15 @@ _VISUAL_QUERY_NOISE = (
     "背景",
 )
 
+_GENERIC_BACKFILL_QUERIES = {
+    "ai",
+    "artificial intelligence",
+    "machine learning",
+    "neural network",
+    "technology",
+    "ai technology",
+}
+
 
 def _clean_backfill_query(text: object, limit: int = 90) -> str:
     """Keep material searches factual, not renderer/prompt descriptions."""
@@ -74,7 +84,31 @@ def _clean_backfill_query(text: object, limit: int = 90) -> str:
     q = _clean_media_query_for_search(candidate, limit)
     if any(noise in q for noise in _VISUAL_QUERY_NOISE):
         return ""
+    if not _is_specific_backfill_query(q):
+        return ""
     return q
+
+
+def _is_specific_backfill_query(query: str) -> bool:
+    q = re.sub(r"\s+", " ", str(query or "").strip())
+    if not q:
+        return False
+    lower = q.lower()
+    if lower in _GENERIC_BACKFILL_QUERIES:
+        return False
+    if any(marker in lower for marker in ("material id", "local path", "source url", "web screenshot")):
+        return False
+    alpha = re.findall(r"\b[A-Za-z][A-Za-z0-9.+-]{1,}\b", q)
+    chinese = re.findall(r"[\u4e00-\u9fff]{2,}", q)
+    has_named_shape = any(token.isupper() and len(token) >= 2 for token in alpha) or any(
+        any(ch.isupper() for ch in token[1:]) or any(ch.isdigit() for ch in token)
+        for token in alpha
+    )
+    if len(alpha) == 1 and not chinese and not has_named_shape:
+        return False
+    if _query_specificity(q) < 0.34 and not has_named_shape and len(chinese) < 2:
+        return False
+    return True
 
 
 def _open_media_assets(query: str, count: int, **kwargs) -> list[MaterialAsset]:

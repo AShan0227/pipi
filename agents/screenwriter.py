@@ -7,8 +7,10 @@ from typing import Any
 
 from agents._helpers import call_llm_json, load_prompt, render_brand_block
 from agents.podcastfy_screenwriter import build_script_payload as build_podcastfy_script_payload
+from core.language import language_instruction
 from core.material_contract import bind_script_to_material, material_contract
 from core.quality_guards import enforce_script_guards
+from core.script_language import enforce_script_content_language
 from core.state import PipiState, Script, Segment, Speaker
 
 
@@ -109,7 +111,8 @@ def _script_from_payload(data: dict, state: PipiState) -> Script | None:
         version=int(data.get("version") or 1),
         notes=data.get("notes", ""),
     )
-    return enforce_script_guards(script, state.dialogue_mode, state.target_length_seconds)
+    script = enforce_script_guards(script, state.dialogue_mode, state.target_length_seconds)
+    return enforce_script_content_language(script, state)
 
 
 def _score_script(script: Script, plan: dict | None, target_length: int) -> float:
@@ -205,6 +208,7 @@ def run(state: PipiState) -> PipiState:
 - 目标时长: {state.target_length_seconds}s
 - 横竖屏: {state.target_aspect}
 - 模式: {state.dialogue_mode}
+- {language_instruction(state)}
 
 按 prompt 输出严格 JSON。
 强约束：每个 setup/evidence/reveal/main_info/data/counter 段都必须围绕“可写素材单元”写；没有对应素材的事实不要写进字幕。visual_hint 里写清楚素材标题或来源。

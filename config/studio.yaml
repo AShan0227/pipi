@@ -4,6 +4,10 @@ data_dir: ./data
 runs_dir: ./data/runs
 cache_dir: ./data/cache
 
+source_cache:
+  enabled: true
+  ttl_seconds: 900                # 同日多轮测试复用源抓取结果，避免重复请求 HN/GitHub/arXiv
+
 # Agent 模型选择
 llm:
   primary: gpt-5.5                # 决策、编剧、批判；默认通过 Codex CLI 调用
@@ -40,33 +44,94 @@ output:
     scroll_start_hold_ratio: 0.18 # 先停住标题区，再开始滚动
     scroll_end_hold_ratio: 0.16   # 结尾也停一下，避免像机械拉网页
   montage:
-    enabled: true                 # 混剪润色：真实素材镜头加轻量切点/强调动效，不改变片长
+    enabled: true                 # 对真实素材加轻量混剪润色；只作用于截图/视频，不生成假卡片
     apply_to_engines: [broll, clip_search, screenshot, screen_capture]
     boundary_flash_seconds: 0.16
     min_duration_seconds: 0.8
     accent_color: "0x6EE7D8"
     warm_color: "0xFFD60A"
+  motion_effects:
+    enabled: true                 # 本地 FFmpeg 动效：截图 punch-in/扫描/高亮，视频慢推拉/轻标注
+    style: knowledge_party        # 知识类短视频风格：证据高亮 + punch-in + reveal + 轻切点
+    punch_in: true
+    screenshot_punch_scale: 1.052
+    video_punch_scale: 1.032
+    tilt_scroll: true             # 截图/网页素材用轻微倾斜滚动，像知识类混剪里的证据镜头
+    video_drift: true             # 视频素材用慢推拉/轻平移，避免静态贴图感
+    screenshot_tilt_degrees: 0.45
+    video_tilt_degrees: 0.20
+    evidence_highlight: true      # 截图证据区角标高亮
+    scan_reveal: true             # 页面/截图扫描 reveal
+    callout_arrows: true          # 真实视频 freeze/callout 轻标注
+    split_compare: true           # 对比类镜头添加中线/双侧强调
+    source_fade: true             # 来源镜头进出轻 fade，方便接 takeaway
+    boundary_pulse: true
+    boundary_flash_seconds: 0.14
+    min_duration_seconds: 0.8
+    accent_color: "0x6EE7D8"
+    warm_color: "0xFFD60A"
+  motion_renderer:
+    enabled: true                 # MotionSpec 本地 Node renderer；真实素材先生成，再加可控动效层
+    command: node                 # 命令存在且 enabled=true 时才尝试；失败自动回退本地 html_anim/image_motion
+    entry: ./style/motion_renderer/render.mjs # 预留目录：自行放 render.mjs + package.json
+    provider: auto                # auto | native | remotion | revideo | motion_canvas；缺依赖时回退 native
+    apply_to_existing_material: true
+    fallback_to_original: true
+    timeout_seconds: 180
+  timeline_transitions:
+    enabled: true                 # timeline 层消费 transition_in/out，先用不改时长的安全 fade handles
+    mode: fade_handles            # fade_handles | hard_cut；不做重叠 xfade，避免音画错位
+    duration_seconds: 0.12
+    apply_to_engines: [broll, clip_search, screenshot, screen_capture, code_video]
   subtitles:
     word_timestamps: true          # 用 faster-whisper 词级时间戳贴合真实口播停顿
-    whisper_model: tiny            # 本地 CPU 可跑；质量不够再升 small/base
-    whisper_language: zh
+    alignment_backend: faster_whisper # faster_whisper | stable_ts | whisperx | auto；精修时可改 stable_ts/whisperx
+    alignment_fallback_backend: faster_whisper
+    whisper_model: small           # tiny 对中文夹英文品牌名容易漂；small 默认用于正式出片
+    whisper_language: auto_mixed   # zh/en 段落强制对应语言；mixed 段落允许 ASR 自动识别
     whisper_device: cpu
     whisper_compute_type: int8
     whisper_timeout_seconds: 45
-    max_chars: 12
-    pause_ms: 320
-    min_event_ms: 460
+    max_chars: 10
+    pause_ms: 300
+    min_event_ms: 520
+    max_event_ms: 2200
     inter_segment_gap_seconds: 0.12
+    stable_ts:
+      regroup: true                # stable-ts 精修模式：按静音边界重新聚合字幕
+      suppress_silence: true
+      suppress_word_ts: true
+      vad: true
+      adjust_gaps: false
+    whisperx:
+      align: true                  # WhisperX 精修模式：强制对齐词级时间轴
+      batch_size: 4                # CPU 默认小 batch，避免正式出片爆内存
 
 # 默认表达模式
 expression:
   default_mode: single            # single | duo | roundtable
-  default_voice: edge_zh_male     # 默认使用原 edge-tts 配音；CosyVoice 暂时保留为手动可选
+  default_voice: edge_zh_male     # 默认走 Edge 保证批量出片速度；CosyVoice 保留为精修模式
+  voices:
+    force_single_voice: true       # 当前正式片固定单人口播音色，避免 duo 脚本误触发来回换声
+    single:
+      voice: zh-CN-YunyangNeural   # 新闻感男声，比 Yunjian 对中英混读更稳
+      rate: "+6%"
+      pitch: "+0Hz"
+    en:
+      voice: en-US-GuyNeural       # 英文占比高的段落自动切英文 Edge 音色
+      rate: "+2%"
+      pitch: "+0Hz"
   tts:
-    engine: edge                  # auto | edge | cosyvoice；当前先用回原 edge-tts
+    engine: edge                  # auto | edge | cosyvoice；需要精修口播时再切 auto/cosyvoice
     fallback_to_edge: true
+    local_fallback:
+      enabled: true               # Edge TTS 网络抖动时，用 macOS say 本地兜底，禁止静音占位
+      command: say
+      voice: Tingting
+      rate_wpm: 185
+      timeout_seconds: 90
     cosyvoice:
-      enabled: false              # CosyVoice 暂停默认使用，避免本地服务音频不稳定影响正式片
+      enabled: true               # 本机已部署 CosyVoice-300M-Instruct，适合中文新闻口播和中英混读
       required: false             # 正式 no_fallback_mode 会自动变成硬失败
       base_url: http://127.0.0.1:50000
       mode: instruct              # instruct | sft；当前推荐 CosyVoice-300M-Instruct
@@ -105,14 +170,22 @@ expression:
   material_stage_scale: 1.08     # 真实素材在 PIPI 外框内尽量放大，但仍完整可见
   material_stage_visible_margin: 24
   source_audio:
-    enabled: true                 # 真实视频有原声时，低音量保留现场感；旁白始终优先
-    policy: duck                  # mute | duck | feature；默认 duck，不抢口播
+    enabled: false                # 默认静音原素材；需要现场感时打开，由每个 shot 的 source_audio_policy 取舍
+    policy: duck                  # mute | duck | ambience_under | nat_pop | sot_quote | voice_under | feature
     source_db_below_voice: 22
+    ambience_db_below_voice: 28
+    nat_pop_db_below_voice: 14
+    feature_db_below_voice: 16
+    sot_db_below_voice: 8
   image_motion:
     allow_online_generation: false # 默认不联网 AI 生图；真实素材/本地动画优先
 
 # 可选视觉生成/设计工具。默认关闭，避免抢真实素材主线。
 visual_generation:
+  local_animation:
+    enabled: false                 # 暂停旧 animation/html_anim/motion_spec 合成动画，真实素材优先
+    disabled_engines: [animation, html_anim, motion_spec]
+    disabled_action: blank         # 被禁用的动画镜头用黑场承接口播，不再回落成文字卡/AI 生图
   comfyui:
     enabled: false                 # 本地 ComfyUI 概念图补充；真实截图/视频仍优先
     base_url: http://127.0.0.1:8188
@@ -133,6 +206,7 @@ visual_generation:
 
 # Pipeline 行为
 pipeline:
+  profile: production             # production 稳定默认；refine 打开 OpenCLIP/Chroma；experimental 才尝试高级模板
   human_in_loop: false            # 默认自治；交互模式由 CLI 参数开
   no_fallback_mode: false         # 正式排错时打开：LLM/配音/视觉失败直接暴露，不悄悄保底出片
   checkpoints:                    # 自治模式下也可选择卡点
@@ -239,9 +313,9 @@ material_scout:
   precheck_video_queries: true    # 只查候选，不下载
   video_query_timeout_seconds: 20
   download_video_query_candidates: true  # 将高相关公开视频候选下载成本地测试素材，发布前需复核授权
-  max_video_query_downloads: 2
+  max_video_query_downloads: 3
   max_video_query_mb: 120
-  video_query_download_timeout_seconds: 240
+  video_query_download_timeout_seconds: 90
   browser_harness:
     enabled: true                  # Playwright 失败后用 browser-harness/CDP 再试
     prefer: false                  # 默认不抢首选；测试时可改 true 强制走 harness
@@ -250,6 +324,15 @@ material_scout:
     timeout_seconds: 35
     wait_seconds: 4
 
+# 资产合规侦察：默认 shadow，只写品牌/图标候选和授权 manifest，不注入不确定 logo
+asset_scout:
+  enabled: true
+  shadow_mode: true
+  write_report: true
+  max_entities: 8
+  providers: [reference_label, official, simple_icons]
+  append_safe_reference_assets: true
+
 # 素材索引：借鉴 SentrySearch，把本地视频切成可检索片段
 material_indexer:
   enabled: true
@@ -257,6 +340,12 @@ material_indexer:
   stride_seconds: 4.0
   max_clips_per_video: 10
   start_skip_seconds: 2.0
+  scene_detect_enabled: true       # 优先用 PySceneDetect 按真实镜头变化切片，失败再回退固定窗口
+  scene_detect_threshold: 27.0
+  scene_min_len_frames: 15
+  scene_min_seconds: 1.2
+  scene_max_seconds: 5.0
+  action_unit_motion_score_enabled: false # 默认复用抽帧 motion_score；需要更细动作检测时再打开 OpenCV 采样
   extract_frames: true             # 轻量本地抽帧 + 视觉特征，通常每条视频多几秒
   frame_samples_per_clip: 3         # 每个片段抽多帧，避免单帧黑屏/过渡帧误判
   clip_embedding_enabled: false     # 装 open_clip_torch 后可打开本地图文语义向量
@@ -269,29 +358,69 @@ material_indexer:
   chroma_persist_dir: ./data/material_memory/chroma
   chroma_collection_name: pipi_material_clips
 
+# 长期素材记忆：默认 JSONL，本机装 chromadb 后可打开 Chroma 加速检索。
+material_memory:
+  enabled: true
+  backend: jsonl                   # jsonl | chroma
+  chroma_enabled: false
+  jsonl_path: ./data/material_memory/material_memory.jsonl
+  chroma_persist_dir: ./data/material_memory/chroma
+  chroma_collection_name: pipi_material_memory
+
 # 素材策展：按脚本文案为每段挑最匹配的视频片段
 material_curator:
   enabled: true
   max_assignments: 18
   max_per_segment: 2
   min_score: 0.05
-  max_reuse_per_video: 2
+  max_reuse_per_video: 8
   max_reuse_per_clip: 1
   max_reuse_per_visual_signature: 2
+  max_reuse_per_source_scene: 1     # PySceneDetect 切出的同一原始场景不要反复给多段字幕使用
   clip_quality_weight: true
+  scene_cut_bonus: true             # 同等相关性下优先动作切点更自然的视频小段
   clip_embedding_match: true        # 若 video_clip 有 CLIP 向量，排序时加入本地图文相似度
+  material_memory_recall: true      # 当前素材不足时，从本地长期素材库召回历史视频片段
+  material_memory_recall_per_segment: 2
+
+# 质量修复：director 之后、voice/visual 之前做保守自动修复。
+quality_repair:
+  enabled: true
+  max_single_shot_seconds: 6.5
+  max_source_shot_seconds: 3.5
 
 # 导演素材使用：默认相关性优先；需要压测“全部素材都塞进片子”时再改 unrestricted
 director:
+  blank_unsupported_animation: true # 非结构化 network/flow/概念动画不再乱画，宁可黑场承接口播
   material_usage:
     mode: balanced
     target_video_ratio: 0.5       # 成片里尽量让真实视频占一半左右，截图保留为证据而非主画面
     min_screenshot_shots: 5       # 仍保留必要来源截图，避免视频素材把证据链挤没
-    max_parent_reuse: 4
+    max_parent_reuse: 3           # 同一原视频最多承担少量不同 scene，避免后半段像单素材循环
     max_screenshot_reuse_per_url: 2 # 同一网页截图最多进主线两次，避免 YouTube/source card 刷屏
+    max_single_shot_seconds: 4.2  # 单个视觉镜头最长停留；长口播会被拆成真实素材/动效桥接
+    max_screenshot_shot_seconds: 3.4 # 来源截图只作证据，不要长时间占满一段
     max_video_query_shots_without_ready_videos: 8 # 无本地 ready 视频时，多给 clip_search 几次真实公开视频机会
   transition_bridges:
     max_per_video: 0              # 暂停空转场卡；真实素材优先，不用三点时间线填画面
+
+# 动效提示词规划：把口播、素材、画面类型、节奏点扩写成高级动效 JSON。
+motion_prompt_planner:
+  enabled: true
+  apply_to_engines: [broll, clip_search, screenshot, screen_capture, code_video, image_motion, freeze_frame, reaction]
+  max_screen_text_chars: 8        # 只生成关键词/数字/短标签，不复制整句口播
+  max_callouts: 2
+  llm_enrich: false               # 默认不用大模型；规则/模板/检索优先，后续低置信度再开启 LLM 润色
+  safe_area: mobile_portrait
+  write_report: true              # 每次 run 写 motion_prompt_plans.json，方便回放和接 Remotion/Revideo/Motion Canvas
+
+# 动效导演：消费 motion_prompt_planner 的高级 JSON，并翻译成可执行 MotionSpec。
+motion_designer:
+  enabled: true
+  apply_to_engines: [broll, clip_search, screenshot, screen_capture, code_video, image_motion, freeze_frame, reaction]
+  max_screen_text_chars: 8        # 动效标注只允许短词，不复制整句口播
+  subtitle_safe: true             # 真实素材镜头清空 caption_overlay，字幕固定由字幕层处理
+  write_report: true              # 每次 run 写 motion_design_specs.json，方便后续 Remotion/Revideo 接入和回放分析
 
 # 二次补料：写稿后根据 story_package 的缺口，再定向补抓素材
 material_backfill:
@@ -315,7 +444,7 @@ material_backfill:
   download_video_query_candidates: true
   max_video_query_downloads: 3
   max_video_query_mb: 120
-  video_query_download_timeout_seconds: 240
+  video_query_download_timeout_seconds: 90
 
 # 视频生成 quota pool
 video_gen_pool:

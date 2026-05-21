@@ -1,0 +1,23 @@
+{
+  "name": "@pipi/motion-renderer",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "render": "node render.mjs",
+    "doctor": "node render.mjs --doctor"
+  },
+  "description": "PIPI MotionSpec renderer adapter for native FFmpeg, Remotion, Revideo and Motion Canvas.",
+  "optionalDependencies": {
+    "@motion-canvas/2d": "^3.17.0",
+    "@motion-canvas/core": "^3.17.0",
+    "@motion-canvas/ffmpeg": "^3.17.2",
+    "@motion-canvas/vite-plugin": "^3.17.2",
+    "@remotion/bundler": "^4.0.462",
+    "@remotion/renderer": "^4.0.0",
+    "@revideo/2d": "^0.10.4",
+    "@revideo/renderer": "^0.10.4",
+    "@revideo/ui": "^0.10.4",
+    "@revideo/vite-plugin": "^0.10.4",
+    "typescript": "^6.0.3"
+  }
+}

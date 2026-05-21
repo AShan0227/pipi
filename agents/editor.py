@@ -2,11 +2,17 @@
 from __future__ import annotations
 
 import shutil
+import json
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
 from core.state import PipiState
 from rendering.timeline import compose_video
+from rendering.timeline import timeline_transitions_enabled
+
+
+REAL_MATERIAL_ENGINES = {"broll", "clip_search", "screenshot", "screen_capture"}
 
 
 def _timestamped_video_path(out_dir: Path, now: datetime | None = None) -> Path:
@@ -19,6 +25,91 @@ def _timestamped_video_path(out_dir: Path, now: datetime | None = None) -> Path:
         if not candidate.exists():
             return candidate
     return out_dir / f"PIPI_{generated_at}_{datetime.now().astimezone().microsecond:06d}.mp4"
+
+
+def _pre_render_audit(state: PipiState) -> dict:
+    shots = list(state.storyboard.shots if state.storyboard else [])
+    def indexed_clip_duration(shot) -> float | None:
+        if str(getattr(shot, "visual_engine", "") or "") != "broll":
+            return None
+        try:
+            payload = json.loads(str(getattr(shot, "visual_prompt", "") or "{}"))
+        except Exception:
+            return None
+        if not isinstance(payload, dict) or payload.get("kind") not in {"semantic_clip", "video_clip"}:
+            return None
+        try:
+            start = float(payload.get("start_seconds"))
+            end = float(payload.get("end_seconds"))
+        except Exception:
+            return None
+        duration = end - start
+        return duration if duration > 0.25 else None
+
+    fallback_shots = [
+        sh.shot_id
+        for sh in shots
+        if str(sh.visual_engine) in REAL_MATERIAL_ENGINES
+        and str(sh.asset_status or "").startswith("ready_fallback")
+    ]
+    missing_assets = [
+        sh.shot_id
+        for sh in shots
+        if not sh.asset_path or not Path(str(sh.asset_path)).exists()
+    ]
+    transition_values = Counter(
+        value
+        for sh in shots
+        for value in [sh.transition_in, sh.transition_out]
+        if value
+    )
+    overlong_action_unit_shots = [
+        {
+            "shot_id": sh.shot_id,
+            "duration": round(float(sh.duration or 0.0), 3),
+            "clip_duration": round(float(clip_duration), 3),
+        }
+        for sh in shots
+        if (clip_duration := indexed_clip_duration(sh)) is not None
+        and float(sh.duration or 0.0) > clip_duration + 0.35
+    ]
+    motion_specs = sum(1 for sh in shots if getattr(sh, "motion_spec", None))
+    report = {
+        "total_shots": len(shots),
+        "ready_fallback_real_material_shots": fallback_shots,
+        "missing_asset_shots": missing_assets,
+        "overlong_action_unit_shots": overlong_action_unit_shots,
+        "transition_values": dict(transition_values),
+        "motion_spec_shots": motion_specs,
+        "timeline_transition_mode": "fade_handles" if timeline_transitions_enabled(state) else "hard_concat",
+        "transition_metadata_consumed": bool(timeline_transitions_enabled(state)),
+    }
+    state.add_decision(
+        agent="editor",
+        decision_type="pre_render_material_transition_audit",
+        chosen=report,
+        rationale="最终合成审计 transition/motion_spec。timeline 采用不改时长的 fade handles 时会消费 transition_in/out；否则只做硬切记录。",
+        confidence=0.82,
+    )
+    if fallback_shots:
+        state.add_error(
+            agent="editor",
+            severity="warning",
+            message=f"真实素材镜头存在 fallback，占位不应被当成真实素材: {fallback_shots[:6]}",
+        )
+    if overlong_action_unit_shots:
+        state.add_error(
+            agent="editor",
+            severity="warning",
+            message=f"有镜头长于其动作单元，可能导致循环或切半截: {overlong_action_unit_shots[:4]}",
+        )
+    if transition_values and not timeline_transitions_enabled(state) and any(key not in {"cut", "none"} for key in transition_values):
+        state.add_error(
+            agent="editor",
+            severity="warning",
+            message="timeline 当前未消费 transition_in/transition_out；非 cut 转场只作为 MotionSpec 元数据记录。",
+        )
+    return report
 
 
 def run(state: PipiState) -> PipiState:
@@ -34,6 +125,7 @@ def run(state: PipiState) -> PipiState:
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = _timestamped_video_path(out_dir)
     alias_path = out_dir / "final.mp4"
+    _pre_render_audit(state)
 
     try:
         result = compose_video(state, out_path)

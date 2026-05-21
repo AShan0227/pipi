@@ -5,8 +5,10 @@ import json
 import re
 
 from agents._helpers import call_llm_json, load_prompt, render_brand_block
+from core.language import language_instruction
 from core.material_contract import bind_script_to_material
-from core.quality_guards import ensure_hook_edits, enforce_script_guards
+from core.quality_guards import ensure_hook_edits, enforce_script_guards, looks_truncated_script_text
+from core.script_language import enforce_script_content_language
 from core.state import HookEdit, PipiState, Segment
 
 
@@ -80,6 +82,8 @@ def _hook_edit_is_safe(edit: dict, segment: Segment, state: PipiState) -> tuple[
     cleaned_after = _clean_hook_text(after)
     if not cleaned_after:
         return False, "empty_after"
+    if looks_truncated_script_text(cleaned_after):
+        return False, "truncated_after"
     allowed = _fact_tokens(before) | _fact_tokens(_trusted_context_text(state))
     introduced = _fact_tokens(cleaned_after) - allowed
     if introduced:
@@ -122,6 +126,9 @@ def run(state: PipiState) -> PipiState:
 
 ## 整体感受类评论
 {json.dumps([{'persona': p.persona_id, 'c': p.comment_text} for p in no_seg], ensure_ascii=False)}
+
+## 语言要求
+{language_instruction(state)}
 
 请输出 JSON 数组（最多 7 条修改建议）。
 """
@@ -173,6 +180,7 @@ def run(state: PipiState) -> PipiState:
     for seg in script.segments:
         seg.text = _clean_hook_text(seg.text)
     script = enforce_script_guards(script, state.dialogue_mode, state.target_length_seconds)
+    script = enforce_script_content_language(script, state)
     script, material_report = bind_script_to_material(script, state)
     state.hook_edits.extend(hook_edits)
     state.final_script = script

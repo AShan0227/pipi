@@ -506,6 +506,7 @@ def test_open_media_assets_skip_generic_wikimedia_video_search(tmp_path, monkeyp
 
     assert not any("filetype:video" in query for query in calls)
     assert not any(asset.kind == "open_video" for asset in assets)
+    assert material_scout._should_search_open_video("AI") is False
 
 
 def test_extract_video_urls_from_source_html():

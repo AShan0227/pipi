@@ -135,6 +135,22 @@ class Speaker(str, Enum):
     XIAO_PI = "xiao_pi"
 
 
+class ClaimLineage(BaseModel):
+    """A source/material binding for one script claim or beat."""
+    claim_id: str = Field(default_factory=lambda: new_id("clm_"))
+    segment_id: str = ""
+    order: int = 0
+    purpose: str = ""
+    text: str = ""
+    evidence_ids: list[str] = Field(default_factory=list)
+    material_ids: list[str] = Field(default_factory=list)
+    source_urls: list[str] = Field(default_factory=list)
+    source_titles: list[str] = Field(default_factory=list)
+    support_level: Literal["source", "ambient", "commentary", "unsupported"] = "unsupported"
+    coverage_score: float = 0.0
+    notes: str = ""
+
+
 class Segment(BaseModel):
     """脚本的一段（最小可剪辑单元）"""
     seg_id: str = Field(default_factory=lambda: new_id("seg_"))
@@ -162,6 +178,11 @@ class Segment(BaseModel):
     # 埋点
     hook_type: str | None = None                 # contradiction/curiosity/tribal/correction_bait
     expected_comments: list[str] = Field(default_factory=list)
+    # 证据链：source/material -> script segment -> director shot
+    evidence_ids: list[str] = Field(default_factory=list)
+    material_ids: list[str] = Field(default_factory=list)
+    source_urls: list[str] = Field(default_factory=list)
+    claim_lineage: ClaimLineage | None = None
 
 
 class Script(BaseModel):
@@ -176,6 +197,21 @@ class Script(BaseModel):
     dialogue_mode: Literal["single", "duo", "roundtable"] = "single"
     version: int = 1                             # 同稿多版本
     notes: str = ""                              # 编剧 commentary
+
+
+class ConversationTurn(BaseModel):
+    """Program-level turn structure for duo narration."""
+    turn_id: str
+    order: int
+    speaker: Speaker
+    intent: str                                  # hook_question / evidence / challenge...
+    stance: str = ""                             # host stance in this beat
+    text_goal: str = ""                          # 这一 turn 要完成的口播目标
+    evidence_ids: list[str] = Field(default_factory=list)
+    material_ids: list[str] = Field(default_factory=list)
+    emotion: str = ""
+    target_seconds: float = 0.0
+    handoff_to: Speaker | None = None
 
 
 # ============== 评论预测 / 埋点 ==============
@@ -210,6 +246,8 @@ class Shot(BaseModel):
     duration: float
     visual_engine: str                           # code_video/ai_gen/comfy_image/broll/clip_search...
     visual_prompt: str = ""                      # 给生成器的描述
+    motion_prompt_plan: dict[str, Any] = Field(default_factory=dict)  # 动效提示词规划：从口播/素材/节奏点扩写出的高级动效 JSON
+    motion_spec: dict[str, Any] = Field(default_factory=dict)  # 动效导演输出：给 Remotion/Revideo/Motion Canvas/FFmpeg 的结构化规格
     asset_path: str | None = None                # 渲染后的素材路径
     asset_status: str = "pending"
     # 场景锚点（新增 - director v4）
@@ -241,7 +279,12 @@ class VoiceClip(BaseModel):
     voice_id: str = Field(default_factory=lambda: new_id("vc_"))
     segment_id: str
     speaker: Speaker
-    text: str
+    text: str                                    # 兼容旧字段：默认等同 display_text
+    display_text: str = ""                       # 字幕/画面显示文本
+    subtitle_text: str = ""                      # 实际字幕文本：和 TTS 读法保持同一口播契约
+    tts_text: str = ""                           # 实际送入 TTS 的文本，供对齐和排错
+    tts_language: str = "zh"                     # zh/en/mixed
+    tts_voice: str = ""
     audio_path: str
     duration: float
     word_timestamps: list[dict] = Field(default_factory=list)
@@ -252,6 +295,9 @@ class VoiceClip(BaseModel):
 class RenderOutput(BaseModel):
     output_id: str = Field(default_factory=lambda: new_id("out_"))
     video_path: str
+    clean_video_path: str | None = None          # 无字幕版本，字幕/视频分离调试用
+    audio_path: str | None = None                # 最终混音音轨
+    segment_contract_path: str | None = None
     duration: float
     resolution: tuple[int, int]
     aspect: str
@@ -330,6 +376,7 @@ class PipiState(BaseModel):
     target_platforms: list[str] = Field(default_factory=lambda: ["douyin"])
     target_aspect: Literal["portrait", "landscape"] = "portrait"
     target_length_seconds: int = 180
+    content_language: Literal["auto", "zh", "en", "mixed"] = "auto"
     dialogue_mode: Literal["single", "duo", "roundtable"] = "single"
     dialogue_mode_locked: bool = False            # 用户显式指定时，总编/改稿不能洗回 single
 
@@ -341,12 +388,14 @@ class PipiState(BaseModel):
     material_pack: MaterialPack | None = None
     script_plan: dict[str, Any] | None = None
     story_package: dict[str, Any] | None = None
+    conversation_plan: list[ConversationTurn] = Field(default_factory=list)
     script_candidates: list[dict[str, Any]] = Field(default_factory=list)
     draft_script: Script | None = None
     script_editor_report: dict[str, Any] = Field(default_factory=dict)
     audience_predictions: list[CommentPrediction] = Field(default_factory=list)
     hook_edits: list[HookEdit] = Field(default_factory=list)
     final_script: Script | None = None
+    segment_contracts: list[dict[str, Any]] = Field(default_factory=list)
     storyboard: Storyboard | None = None
     voice_clips: list[VoiceClip] = Field(default_factory=list)
     render_output: RenderOutput | None = None

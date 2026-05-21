@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from core.state import MaterialAsset, MaterialPack, PipiState, ResearchPack, Script, Segment, SourceItem, Topic
+from core.state import ClaimLineage, MaterialAsset, MaterialPack, PipiState, ResearchPack, Script, Segment, SourceItem, Topic
 from core.story_package import build_story_package, save_story_package
 
 
@@ -21,6 +21,15 @@ def test_story_package_marks_covered_partial_and_backfill_needs(tmp_path):
         text="OpenAI 语音 AI 延迟下降，开始进入客服工作流",
         visual_style="broll",
         visual_hint="OpenAI voice AI customer workflow",
+        material_ids=["mat_setup"],
+        source_urls=["https://upload.wikimedia.org/demo.webm"],
+        claim_lineage=ClaimLineage(
+            segment_id="seg_setup",
+            material_ids=["mat_setup"],
+            source_urls=["https://upload.wikimedia.org/demo.webm"],
+            support_level="ambient",
+            coverage_score=0.88,
+        ),
     )
     reveal = Segment(
         seg_id="seg_reveal",
@@ -36,6 +45,13 @@ def test_story_package_marks_covered_partial_and_backfill_needs(tmp_path):
         purpose="data",
         text="这里要讲两个关键数字",
         visual_style="animation",
+        material_ids=["research_pack.animation_data"],
+        claim_lineage=ClaimLineage(
+            segment_id="seg_data",
+            material_ids=["research_pack.animation_data"],
+            support_level="source",
+            coverage_score=0.75,
+        ),
     )
     state = PipiState(
         config={"data_dir": str(tmp_path / "data")},
@@ -59,6 +75,7 @@ def test_story_package_marks_covered_partial_and_backfill_needs(tmp_path):
                     title="OpenAI voice AI customer workflow",
                     local_path=str(video),
                     status="ready",
+                    asset_id="mat_setup",
                     metadata={"segment_id": "seg_setup", "match_score": 0.88},
                 )
             ],
@@ -232,3 +249,53 @@ def test_story_package_builds_scene_material_plan_with_search_terms_and_duration
     assert plan["duration_policy"]["align_to"] == "voice_segment"
     assert plan["caption_policy"]["visual_text_policy"] == "no_full_narration"
     assert package["material_backfill_requests"][0]["scene_id"] == plan["scene_id"]
+
+
+def test_story_package_keeps_unbound_claim_as_backfill_gap_even_with_visual_match(tmp_path):
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"video")
+    segment = Segment(
+        seg_id="seg_claim",
+        order=1,
+        purpose="evidence",
+        text="Google 把 Gemini Flash 推到台前",
+        visual_style="broll",
+        visual_hint="Google Gemini Flash product demo",
+        claim_lineage=ClaimLineage(
+            segment_id="seg_claim",
+            support_level="unsupported",
+            notes="not rebound yet",
+        ),
+    )
+    state = PipiState(
+        config={"data_dir": str(tmp_path / "data")},
+        material_pack=MaterialPack(
+            topic_id="topic_1",
+            assets=[
+                MaterialAsset(
+                    kind="semantic_clip",
+                    provider="yt-dlp:semantic",
+                    source_url="https://example.com/gemini",
+                    title="Google Gemini Flash product demo",
+                    local_path=str(video),
+                    status="ready",
+                    metadata={"segment_id": "seg_claim", "match_score": 0.9},
+                )
+            ],
+        ),
+        final_script=Script(
+            topic_id="topic_1",
+            title="AI 大事",
+            hook="hook",
+            outro="outro",
+            segments=[segment],
+        ),
+    )
+
+    package = build_story_package(state)
+    need = package["visual_needs"][0]
+
+    assert need["matched_assets"]
+    assert need["coverage_status"] == "partial"
+    assert need["claim_lineage"]["supported"] is False
+    assert package["material_backfill_requests"][0]["segment_id"] == "seg_claim"

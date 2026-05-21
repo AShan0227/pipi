@@ -1,0 +1,42 @@
+{
+  "generated_at": "2026-05-21",
+  "source_path": "docs/research/pipi-inspiration-ledger-2026-05-12.jsonl",
+  "action_count": 53,
+  "experiment_count": 38,
+  "priority_counts": {
+    "P0": 21,
+    "P1": 18,
+    "P2": 12,
+    "P3": 2
+  },
+  "status_counts": {
+    "later": 11,
+    "next": 18,
+    "now": 20,
+    "parked": 2,
+    "wont_do": 2
+  },
+  "track_counts": {
+    "evidence_chain": 5,
+    "feedback_loop": 18,
+    "product_backlog": 3,
+    "publish_quality_gate": 20,
+    "recommendation_future": 4,
+    "subtitle_motion_director": 3
+  },
+  "p0_focus": [
+    "证据链内容生产：每句话能追溯来源",
+    "字幕/动效导演层：字幕、停顿、证据画面和动效同步",
+    "发布前质量门：来源、字幕、视觉、版权、平台风险一起检查",
+    "Add evidence lineage from source URL to claim to script line to rendered clip.",
+    "Create a small golden set of PIPI episodes, transcripts, claims, and audience outcomes for regression testing.",
+    "Attach run_id, phase, span_id, and artifact_id to all runtime logs.",
+    "Instrument each pipeline phase as a span with model, prompt version, cost, latency, and output hash.",
+    "Add a PIPI metric registry with owner, definition, formula, source, and guardrail flag.",
+    "Add experiment learning outcome: winner, regression, no effect, invalid, or insight only.",
+    "Generate standardized experiment reports with effect, guardrail movement, and confidence notes.",
+    "Add prompt version IDs to runtime outputs and eval reports.",
+    "Represent each agent output as a versioned artifact with eval state and promotion status.",
+    "2026-05-21 字幕/语音/对齐专项：300 轮压力测试 voice/chunk/alignment issues 均为 0，65 个相关回归测试通过。"
+  ]
+}

@@ -8,6 +8,12 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from agents._helpers import call_llm_json, load_prompt, render_brand_block
+from core.footage_policy import (
+    action_units_from_metadata,
+    preferred_action_unit,
+    role_for_asset_kind,
+    source_audio_policy_for_role,
+)
 from core.material_readiness import evaluate_material_gate
 from core.quality_guards import enforce_storyboard_guards
 from core.state import MaterialAsset, MaterialPack, PipiState, Script, Shot, Storyboard
@@ -19,7 +25,7 @@ _URL_RE = re.compile(r"https?://[^\s'\"<>]+")
 _VALID_ENGINES = {
     "code_video", "ai_gen", "comfy_image", "broll", "clip_search",
     "screen_capture", "reaction", "freeze_frame", "image_motion", "html_anim",
-    "screenshot", "animation",
+    "screenshot", "animation", "blank",
 }
 
 
@@ -124,7 +130,7 @@ _HARD_DIRECTOR_CONCEPTS = {
     "security",
 }
 
-_SEGMENT_BOUND_VISUAL_ENGINES = {"screenshot", "broll", "clip_search", "screen_capture", "animation"}
+_SEGMENT_BOUND_VISUAL_ENGINES = {"screenshot", "broll", "clip_search", "screen_capture"}
 _VIDEO_QUERY_REPLACEABLE_HTML_COMPONENTS = {
     "transition_card",
     "process_card",
@@ -258,13 +264,26 @@ def _ready_open_video_assets(material_pack: MaterialPack | None) -> list[Materia
     if not material_pack:
         return []
     priority = {"semantic_clip": 0, "video_clip": 1, "open_video": 2}
-    out = [
+    cut_clips = [
         asset
         for asset in material_pack.assets
-        if asset.kind in priority
+        if asset.kind in {"semantic_clip", "video_clip"}
+        and asset.status == "ready"
+        and _asset_file_exists(asset)
+        and asset.metadata.get("start_seconds") is not None
+        and asset.metadata.get("end_seconds") is not None
+    ]
+    raw_open_videos = [
+        asset
+        for asset in material_pack.assets
+        if asset.kind == "open_video"
         and asset.status == "ready"
         and _asset_file_exists(asset)
     ]
+    # If PySceneDetect/OpenCLIP already produced real sub-clips, keep the
+    # director on those cut points. Raw whole-video fallback is only useful when
+    # the indexer did not manage to create usable slices at all.
+    out = cut_clips or raw_open_videos
     out.sort(
         key=lambda asset: (
             priority.get(asset.kind, 9),
@@ -484,6 +503,10 @@ def _open_video_prompt_from_asset(asset: MaterialAsset, *, start_seconds: float 
     start = metadata.get("start_seconds", start_seconds)
     end = metadata.get("end_seconds")
     kind = "semantic_clip" if asset.kind in {"semantic_clip", "video_clip"} else "open_video"
+    action_units = action_units_from_metadata(metadata)
+    action_unit = preferred_action_unit(metadata)
+    material_role = metadata.get("material_role") or role_for_asset_kind(asset.kind, purpose=asset.purpose)
+    source_audio_policy = metadata.get("source_audio_policy") or source_audio_policy_for_role(material_role)
     return json.dumps(
         {
             "kind": kind,
@@ -498,9 +521,24 @@ def _open_video_prompt_from_asset(asset: MaterialAsset, *, start_seconds: float 
             "end_seconds": end,
             "clip_key": _video_clip_key(asset),
             "parent_key": _video_parent_key(asset),
+            "source_scene_key": metadata.get("source_scene_key"),
+            "source_scene_index": metadata.get("source_scene_index"),
+            "scene_detector": metadata.get("scene_detector"),
+            "index_method": metadata.get("index_method"),
             "segment_id": metadata.get("segment_id"),
             "match_score": metadata.get("match_score"),
             "matched_terms": metadata.get("matched_terms"),
+            "material_role": material_role,
+            "source_audio_policy": source_audio_policy,
+            "audio_policy": source_audio_policy,
+            "action_unit_id": metadata.get("action_unit_id") or ((action_unit or {}).get("unit_id")),
+            "action_unit": action_unit,
+            "action_units": action_units[:2],
+            "complete_action": metadata.get("complete_action", (action_unit or {}).get("complete_action")),
+            "keep_whole_action": metadata.get("keep_whole_action", (action_unit or {}).get("keep_whole_action")),
+            "action_unit_boundary_source": metadata.get("action_unit_boundary_source") or (action_unit or {}).get("boundary_source"),
+            "clip_quality_score": metadata.get("clip_quality_score"),
+            "scene_motion_score": metadata.get("scene_motion_score"),
         },
         ensure_ascii=False,
     )
@@ -518,7 +556,13 @@ def _compact_video_prompt_from_asset(asset: MaterialAsset) -> str:
             "end_seconds": metadata.get("end_seconds"),
             "clip_key": _video_clip_key(asset),
             "parent_key": _video_parent_key(asset),
+            "source_scene_key": metadata.get("source_scene_key"),
+            "source_scene_index": metadata.get("source_scene_index"),
+            "scene_detector": metadata.get("scene_detector"),
             "match_score": metadata.get("match_score"),
+            "action_unit_id": metadata.get("action_unit_id") or ((preferred_action_unit(metadata) or {}).get("unit_id")),
+            "complete_action": metadata.get("complete_action"),
+            "action_unit_boundary_source": metadata.get("action_unit_boundary_source"),
         }
     )
 
@@ -560,6 +604,11 @@ def _video_parent_key(asset: MaterialAsset) -> str:
     return str(metadata.get("parent_asset_id") or asset.source_url or asset.local_path or asset.asset_id)
 
 
+def _video_scene_key(asset: MaterialAsset) -> str:
+    metadata = asset.metadata or {}
+    return str(metadata.get("source_scene_key") or metadata.get("clip_key") or "")
+
+
 def _segment_by_id(script: Script) -> dict[str, object]:
     return {segment.seg_id: segment for segment in script.segments}
 
@@ -581,7 +630,10 @@ def _eligible_video_shots(
             continue
         if shot.visual_engine in {"animation", "freeze_frame", "reaction"}:
             continue
-        if shot.visual_engine == "broll" and any(k in (shot.visual_prompt or "") for k in ("open_video", "semantic_clip")):
+        if shot.visual_engine == "broll":
+            if _broll_prompt_data(shot):
+                continue
+            candidates.append(shot)
             continue
         if _contains_failed_material_reference(
             shot.visual_prompt,
@@ -635,6 +687,11 @@ def _pick_video_asset_for_shot(
     max_parent_reuse: int = 1,
 ) -> MaterialAsset | None:
     used_parent_keys = used_parent_keys if used_parent_keys is not None else set()
+    used_scene_keys = {
+        _video_scene_key(asset)
+        for asset in videos
+        if _video_scene_key(asset) and _video_clip_key(asset) in used_clip_keys
+    }
 
     def parent_available(asset: MaterialAsset) -> bool:
         parent = _video_parent_key(asset)
@@ -644,6 +701,9 @@ def _pick_video_asset_for_shot(
 
     def available(asset: MaterialAsset) -> bool:
         if _video_clip_key(asset) in used_clip_keys:
+            return False
+        scene_key = _video_scene_key(asset)
+        if scene_key and scene_key in used_scene_keys:
             return False
         if not parent_available(asset):
             return False
@@ -687,7 +747,17 @@ def _pick_video_asset_for_shot(
                 [
                     asset
                     for asset in videos
-                    if asset.kind in {"video_clip", "open_video"}
+                    if asset.kind == "video_clip"
+                    and available(asset)
+                ]
+            )
+        )
+        pools.append(
+            relevant_pool(
+                [
+                    asset
+                    for asset in videos
+                    if asset.kind == "open_video"
                     and available(asset)
                 ]
             )
@@ -717,7 +787,13 @@ def _video_quality_rank_bonus(asset: MaterialAsset) -> float:
         match = float(metadata.get("match_score") or 0.0)
     except Exception:
         match = 0.0
-    return min(0.16, quality * 0.10 + match * 0.06)
+    action_bonus = 0.0
+    action_unit = preferred_action_unit(metadata)
+    if bool(metadata.get("complete_action") or (action_unit or {}).get("complete_action")):
+        action_bonus += 0.045
+    if bool(metadata.get("keep_whole_action") or (action_unit or {}).get("keep_whole_action")):
+        action_bonus += 0.02
+    return min(0.22, quality * 0.10 + match * 0.06 + action_bonus)
 
 
 def _shot_material_query(shot: Shot, script: Script) -> str:
@@ -797,36 +873,20 @@ def _prompt_video_parent_key(data: dict) -> str:
     return str(data.get("parent_key") or data.get("source_url") or data.get("local_path") or data.get("title") or "")
 
 
+def _prompt_video_scene_key(data: dict) -> str:
+    return str(data.get("source_scene_key") or data.get("clip_key") or "")
+
+
 def _demote_to_material_gap_card(shot: Shot, fallback_text: str) -> None:
-    text = _trim(fallback_text or shot.visual_prompt or "AI industry news context", 140)
-    text = re.sub(r"https?://\S+", "", text)
-    text = re.sub(r"^[a-z_]+:\s*", "", text, flags=re.I)
-    text = sanitize_public_text(re.sub(r"\s+", " ", text).strip()) or "AI industry news context"
-    if any(
-        marker in text
-        for marker in (
-            "避免重复视频片段",
-            "素材缺口",
-            "二次补抓",
-            "导演重排",
-            "转场补位",
-            "material",
-            "fallback",
-        )
-    ):
-        text = "换个角度看"
-    title = compact_text(text, 28)
-    shot.visual_engine = "html_anim"
-    shot.visual_prompt = dump_visual_spec(
-        "transition_card",
-        kicker="信息补充",
-        title=title,
-        body=compact_text(text, 96),
-        items=[],
-    )
+    # Missing-material beats should not become on-screen "background" cards.
+    # A plain black hold is less noisy and avoids pretending a synthetic card is evidence.
+    shot.visual_engine = "blank"
+    shot.visual_prompt = "material_gap_hidden_no_real_source"
     shot.caption_overlay = ""
-    shot.transition_in = "smooth"
+    shot.transition_in = "cut"
     shot.transition_out = "cut"
+    shot.asset_path = ""
+    shot.asset_status = "planned"
 
 
 _CALENDAR_NUMBER_RE = re.compile(
@@ -952,19 +1012,13 @@ def _viewer_safe_kicker(segment: object | None) -> str:
 
 def _replace_with_segment_keyword_motion(shot: Shot, segment: object | None, reason: str = "") -> None:
     title = _transition_title_for_segment(segment, shot.caption_overlay or "换个角度看")
-    component = _component_for_segment(segment)
-    shot.visual_engine = "html_anim"
-    shot.visual_prompt = dump_visual_spec(
-        component,  # type: ignore[arg-type]
-        kicker=_viewer_safe_kicker(segment),
-        title=title,
-        subtitle="",
-        body="",
-        metrics=_segment_metrics(segment),
-        items=_segment_key_phrases(segment),
+    shot.visual_engine = "image_motion"
+    shot.visual_prompt = (
+        f"{title}, AI news documentary visual bridge, product interface texture, "
+        "subtle motion, no readable text, no title card, no caption card, no watermark"
     )
     shot.caption_overlay = ""
-    shot.transition_in = "smooth"
+    shot.transition_in = "cut"
     shot.transition_out = "cut"
 
 
@@ -982,12 +1036,32 @@ def _segment_hint_fields(segment: object | None) -> dict[str, str]:
     return fields
 
 
+def _maybe_float(value: object) -> float | None:
+    if value in {None, ""}:
+        return None
+    try:
+        return float(value)
+    except Exception:
+        return None
+
+
 def _bound_visual_from_segment(segment: object | None) -> tuple[str, str] | None:
     fields = _segment_hint_fields(segment)
     kind = fields.get("kind", "")
     local_path = fields.get("local_path", "")
     source_url = fields.get("source_url", "")
     title = fields.get("title", "") or fields.get("query", "") or "原始来源"
+    if kind == "animation_data":
+        segment_text = getattr(segment, "text", "") if segment else ""
+        metrics = _meaningful_metric_values(" ".join([segment_text, title]), limit=3)
+        prompt = {
+            "chart": "concept_motion",
+            "title": compact_text(title, 24) or "关键数字",
+            "middle": compact_text(segment_text or title, 30),
+        }
+        if metrics:
+            prompt["metrics"] = {f"信号{i + 1}": metric for i, metric in enumerate(metrics)}
+        return "animation", json.dumps(prompt, ensure_ascii=False)
     if kind == "web_screenshot" and (local_path or source_url):
         prompt = json.dumps(
             {
@@ -1002,6 +1076,11 @@ def _bound_visual_from_segment(segment: object | None) -> tuple[str, str] | None
         )
         return "screenshot", prompt
     if kind in {"semantic_clip", "video_clip", "open_video", "stock_video"} and local_path:
+        start = fields.get("start_seconds") or fields.get("start")
+        end = fields.get("end_seconds") or fields.get("end")
+        audio_policy = fields.get("source_audio_policy") or fields.get("audio_policy") or None
+        material_role = fields.get("material_role") or None
+        action_unit_id = fields.get("action_unit_id") or None
         prompt = json.dumps(
             {
                 "kind": kind,
@@ -1010,6 +1089,17 @@ def _bound_visual_from_segment(segment: object | None) -> tuple[str, str] | None
                 "title": title,
                 "purpose": title,
                 "provider": "material_contract",
+                "start_seconds": _maybe_float(start),
+                "end_seconds": _maybe_float(end),
+                "clip_key": fields.get("clip_key") or None,
+                "parent_key": fields.get("parent_key") or fields.get("material_id") or None,
+                "source_scene_key": fields.get("source_scene_key") or None,
+                "source_scene_index": fields.get("source_scene_index") or None,
+                "scene_detector": fields.get("scene_detector") or None,
+                "material_role": material_role,
+                "source_audio_policy": audio_policy,
+                "audio_policy": audio_policy,
+                "action_unit_id": action_unit_id,
             },
             ensure_ascii=False,
         )
@@ -1397,9 +1487,8 @@ def _replace_weak_html_anim_cards(storyboard: Storyboard, script: Script) -> dic
     """Remove generic card filler before render.
 
     A segment can still need visual time for the narration, so this pass does
-    not leave a blank hole. It replaces weak cards with nearby real material;
-    if no real material exists, it falls back to a plain motion prompt instead
-    of rendering another text-heavy card.
+    not draw text-only filler. It replaces weak cards with nearby real material;
+    if no real material exists, it leaves a deliberate black hold.
     """
     segment_by_id = _segment_by_id(script)
     replaced = 0
@@ -1414,19 +1503,8 @@ def _replace_weak_html_anim_cards(storyboard: Storyboard, script: Script) -> dic
             _replace_shot_with_factual_visual(shot, replacement)
             replaced += 1
             continue
-        spec = parse_visual_spec(shot.visual_prompt)
-        if spec and _spec_has_meaningful_metrics(spec, segment):
-            shot.visual_engine = "animation"
-            shot.visual_prompt = _metric_animation_prompt_from_spec(spec, segment)
-            shot.caption_overlay = ""
-            shot.transition_in = "cut"
-            shot.transition_out = "cut"
-            shot.asset_path = ""
-            shot.asset_status = "planned"
-            downgraded += 1
-            continue
-        shot.visual_engine = "image_motion"
-        shot.visual_prompt = _context_visual_prompt(getattr(segment, "text", "") if segment else "", "")
+        shot.visual_engine = "blank"
+        shot.visual_prompt = "weak_text_card_hidden_no_real_source"
         shot.caption_overlay = ""
         shot.transition_in = "cut"
         shot.transition_out = "cut"
@@ -1437,6 +1515,70 @@ def _replace_weak_html_anim_cards(storyboard: Storyboard, script: Script) -> dic
         "weak_html_anim_cards_replaced": replaced,
         "weak_html_anim_cards_downgraded": downgraded,
     }
+
+
+_USEFUL_ANIMATION_CHARTS = {
+    "bar",
+    "bar_race",
+    "rank",
+    "counter",
+    "fact_grid",
+    "facts",
+    "timeline",
+    "process",
+    "signal_stack",
+    "compare",
+    "vs",
+}
+
+
+def _animation_payload_is_useful(payload: dict) -> bool:
+    chart = str(payload.get("chart") or "").strip().lower()
+    if chart not in _USEFUL_ANIMATION_CHARTS:
+        return False
+    if chart in {"bar", "bar_race", "rank"}:
+        data = payload.get("data")
+        return isinstance(data, dict) and len([v for v in data.values() if str(v).strip()]) >= 2
+    if chart == "counter":
+        return bool(payload.get("target") or payload.get("value") or payload.get("data"))
+    if chart in {"fact_grid", "facts"}:
+        facts = payload.get("facts") or payload.get("data")
+        return isinstance(facts, list) and len(facts) >= 2
+    if chart in {"timeline", "process", "signal_stack"}:
+        events = payload.get("events") or payload.get("data")
+        return bool(events)
+    if chart in {"compare", "vs"}:
+        data = payload.get("data")
+        return bool((isinstance(data, dict) and len(data) >= 2) or (payload.get("left") and payload.get("right")))
+    return False
+
+
+def _replace_unsupported_animation_fillers(storyboard: Storyboard, script: Script | None = None) -> dict:
+    """Turn vague concept animations into deliberate black holds.
+
+    Unsupported charts like network/flow/decision_path look like fake diagrams
+    when rendered by the generic animation fallback. If no concrete data payload
+    exists, leave the narration breathing room instead of adding noise.
+    """
+    replaced = 0
+    for shot in storyboard.shots or []:
+        if shot.visual_engine != "animation":
+            continue
+        try:
+            payload = json.loads(shot.visual_prompt or "")
+        except Exception:
+            payload = {}
+        if isinstance(payload, dict) and _animation_payload_is_useful(payload):
+            continue
+        shot.visual_engine = "blank"
+        shot.visual_prompt = "no trustworthy material for this beat; hold black"
+        shot.caption_overlay = ""
+        shot.transition_in = "cut"
+        shot.transition_out = "cut"
+        shot.asset_path = ""
+        shot.asset_status = "planned"
+        replaced += 1
+    return {"unsupported_animation_fillers_blank": replaced}
 
 
 def _has_internal_public_marker(text: object) -> bool:
@@ -1677,17 +1819,7 @@ def _replace_generic_open_images_with_transition_bridges(
             continue
         segment = segment_by_id.get(shot.segment_id)
         purpose = (getattr(segment, "purpose", "") or "").lower()
-        component = "process_card" if purpose in {"setup", "evidence", "reveal"} else "transition_card"
-        title = _transition_title_for_segment(segment, shot.caption_overlay or "换个角度看")
-        shot.visual_engine = "html_anim"
-        shot.visual_prompt = dump_visual_spec(
-            component,
-            kicker=_viewer_safe_kicker(segment),
-            title=title,
-            subtitle="",
-            items=_segment_key_phrases(segment, limit=3),
-        )
-        shot.caption_overlay = ""
+        _replace_with_segment_keyword_motion(shot, segment)
         shot.transition_in = "smooth"
         shot.transition_out = "cut"
         replaced += 1
@@ -2001,6 +2133,24 @@ def _min_screenshot_shots(config: dict) -> int:
     return max(0, value)
 
 
+def _max_single_shot_seconds(config: dict) -> float:
+    usage = ((config or {}).get("director", {}) or {}).get("material_usage", {}) or {}
+    try:
+        value = float(usage.get("max_single_shot_seconds", 4.2))
+    except Exception:
+        value = 4.2
+    return max(2.0, min(6.0, value))
+
+
+def _max_screenshot_shot_seconds(config: dict) -> float:
+    usage = ((config or {}).get("director", {}) or {}).get("material_usage", {}) or {}
+    try:
+        value = float(usage.get("max_screenshot_shot_seconds", 3.4))
+    except Exception:
+        value = 3.4
+    return max(2.0, min(_max_single_shot_seconds(config), value))
+
+
 def _compact_materials_block(
     pack,
     material_pack: MaterialPack | None,
@@ -2077,20 +2227,67 @@ def _dedupe_storyboard_video_clips(
     max_parent_reuse: int = 2,
 ) -> dict:
     videos = _ready_open_video_assets(material_pack)
+    screenshots = _enrich_screenshot_assets(_ready_screenshot_assets(material_pack), material_pack)
+    screenshot_i = 0
     used_clip_keys: set[str] = set()
+    used_scene_keys: set[str] = set()
     used_parent_counts: Counter[str] = Counter()
     used_asset_ids: set[str] = set()
     replaced = 0
     demoted = 0
 
+    def replace_with_screenshot_or_gap(shot: Shot, fallback_text: str) -> None:
+        nonlocal screenshot_i
+        if screenshots:
+            asset = screenshots[screenshot_i % len(screenshots)]
+            screenshot_i += 1
+            shot.visual_engine = "screenshot"
+            shot.visual_prompt = _screenshot_prompt_from_asset(asset)
+            shot.caption_overlay = ""
+            shot.transition_in = "cut"
+            shot.transition_out = "cut"
+            shot.asset_path = ""
+            shot.asset_status = "planned"
+            return
+        _demote_to_material_gap_card(shot, fallback_text)
+
     for shot in storyboard.shots:
         data = _broll_prompt_data(shot)
         if not data:
+            if shot.visual_engine != "broll":
+                continue
+            asset = _pick_video_asset_for_shot(
+                videos,
+                shot.segment_id,
+                used_asset_ids,
+                used_clip_keys,
+                used_parent_counts,
+                query_text=None,
+                allow_cross_segment=True,
+                fallback_index=replaced + demoted,
+                max_parent_reuse=max_parent_reuse,
+            )
+            if asset:
+                shot.visual_prompt = _open_video_prompt_from_asset(asset)
+                shot.caption_overlay = ""
+                used_asset_ids.add(asset.asset_id)
+                used_clip_keys.add(_video_clip_key(asset))
+                if scene_key := _video_scene_key(asset):
+                    used_scene_keys.add(scene_key)
+                used_parent_counts[_video_parent_key(asset)] += 1
+                replaced += 1
+                continue
+            replace_with_screenshot_or_gap(shot, shot.caption_overlay or "缺少真实视频素材")
+            demoted += 1
             continue
         key = _prompt_video_clip_key(data)
+        scene_key = _prompt_video_scene_key(data)
         parent_key = _prompt_video_parent_key(data)
-        if key and key not in used_clip_keys and used_parent_counts[parent_key] < max_parent_reuse:
+        scene_is_new = not scene_key or scene_key not in used_scene_keys
+        if key and key not in used_clip_keys and scene_is_new and used_parent_counts[parent_key] < max_parent_reuse:
             used_clip_keys.add(key)
+            if scene_key:
+                used_scene_keys.add(scene_key)
             if parent_key:
                 used_parent_counts[parent_key] += 1
             continue
@@ -2109,11 +2306,13 @@ def _dedupe_storyboard_video_clips(
             shot.visual_prompt = _open_video_prompt_from_asset(asset)
             used_asset_ids.add(asset.asset_id)
             used_clip_keys.add(_video_clip_key(asset))
+            if scene_key := _video_scene_key(asset):
+                used_scene_keys.add(scene_key)
             used_parent_counts[_video_parent_key(asset)] += 1
             replaced += 1
             continue
 
-        _demote_to_material_gap_card(shot, shot.caption_overlay or "避免重复视频片段")
+        replace_with_screenshot_or_gap(shot, shot.caption_overlay or "避免重复视频片段")
         demoted += 1
 
     return {
@@ -2121,6 +2320,265 @@ def _dedupe_storyboard_video_clips(
         "unique_video_parents_after_dedupe": len(used_parent_counts),
         "deduped_video_replacements": replaced,
         "deduped_video_demotions": demoted,
+    }
+
+
+def _semantic_clip_duration_from_prompt(shot: Shot) -> float | None:
+    data = _broll_prompt_data(shot)
+    if not data or data.get("kind") not in {"semantic_clip", "video_clip"}:
+        return None
+    try:
+        start = float(data.get("start_seconds"))
+        end = float(data.get("end_seconds"))
+    except Exception:
+        return None
+    duration = end - start
+    return duration if duration > 0.25 else None
+
+
+def _split_overlong_semantic_broll(
+    storyboard: Storyboard,
+    script: Script,
+    material_pack: MaterialPack | None = None,
+    config: dict | None = None,
+    *,
+    max_parent_reuse: int = 2,
+) -> dict:
+    """Do not stretch a short semantic video slice over a long narration beat."""
+    segment_by_id = _segment_by_id(script)
+    videos = _ready_open_video_assets(material_pack)
+    used_asset_ids: set[str] = set()
+    used_clip_keys: set[str] = set()
+    used_parent_counts: Counter[str] = Counter()
+    for existing in storyboard.shots:
+        _mark_used_video_prompt(existing, used_asset_ids, used_clip_keys, used_parent_counts)
+    cfg = config or {}
+    director_cfg = (cfg.get("director", {}) if isinstance(cfg, dict) else {}) or {}
+    fill_cfg = (director_cfg.get("semantic_broll_fill", {}) if isinstance(director_cfg, dict) else {}) or {}
+    allow_animation_fill = bool(fill_cfg.get("allow_animation", False))
+    out: list[Shot] = []
+    split = 0
+    video_fillers = 0
+    blank_fillers = 0
+    animation_fillers = 0
+    for shot in sorted(storyboard.shots, key=lambda item: item.order):
+        clip_duration = _semantic_clip_duration_from_prompt(shot)
+        if not clip_duration or shot.duration <= clip_duration + 0.35:
+            out.append(shot)
+            continue
+
+        original_duration = shot.duration
+        shot.duration = max(0.8, min(original_duration, clip_duration))
+        out.append(shot)
+        split += 1
+
+        remaining = original_duration - shot.duration
+        segment = segment_by_id.get(shot.segment_id)
+        bound = _bound_visual_from_segment(segment)
+        fill_idx = 1
+        while remaining > 0.3:
+            fill_duration = min(5.2, remaining)
+            asset = _pick_video_asset_for_shot(
+                videos,
+                shot.segment_id,
+                used_asset_ids,
+                used_clip_keys,
+                used_parent_counts,
+                query_text=_segment_material_query(shot, script) or _shot_material_query(shot, script),
+                allow_cross_segment=True,
+                fallback_index=video_fillers,
+                max_parent_reuse=max_parent_reuse,
+            )
+            if asset:
+                bridge = _video_bridge_shot(source=shot, asset=asset, duration=fill_duration, index=fill_idx)
+                used_asset_ids.add(asset.asset_id)
+                used_clip_keys.add(_video_clip_key(asset))
+                used_parent_counts[_video_parent_key(asset)] += 1
+                video_fillers += 1
+            elif allow_animation_fill and bound and bound[0] == "animation":
+                engine, prompt = bound
+                bridge = Shot(
+                    shot_id=f"{shot.shot_id}_clip_anim_fill_{fill_idx}",
+                    segment_id=shot.segment_id,
+                    order=shot.order,
+                    duration=fill_duration,
+                    visual_engine=engine,
+                    visual_prompt=prompt,
+                    caption_overlay="",
+                    transition_in="cut",
+                    transition_out=shot.transition_out or "cut",
+                    scene_position=shot.scene_position or "insert",
+                    asset_status="planned",
+                )
+                animation_fillers += 1
+            else:
+                bridge = Shot(
+                    shot_id=f"{shot.shot_id}_clip_blank_fill_{fill_idx}",
+                    segment_id=shot.segment_id,
+                    order=shot.order,
+                    duration=fill_duration,
+                    visual_engine="blank",
+                    visual_prompt="no_real_material_for_remaining_action_unit",
+                    caption_overlay="",
+                    transition_in="cut",
+                    transition_out=shot.transition_out or "cut",
+                    scene_position=shot.scene_position or "insert",
+                    asset_status="planned",
+                )
+                blank_fillers += 1
+            out.append(bridge)
+            fill_idx += 1
+            remaining -= fill_duration
+
+    for order, item in enumerate(out, start=1):
+        item.order = order
+    storyboard.shots = out
+    return {
+        "overlong_semantic_broll_split": split,
+        "overlong_semantic_broll_video_fillers": video_fillers,
+        "overlong_semantic_broll_blank_fillers": blank_fillers,
+        "overlong_semantic_broll_animation_fillers": animation_fillers,
+    }
+
+
+def _mark_used_video_prompt(
+    shot: Shot,
+    used_asset_ids: set[str],
+    used_clip_keys: set[str],
+    used_parent_counts: Counter[str],
+) -> None:
+    data = _broll_prompt_data(shot)
+    if not data:
+        return
+    clip_key = _prompt_video_clip_key(data)
+    parent_key = _prompt_video_parent_key(data)
+    if clip_key:
+        used_clip_keys.add(clip_key)
+    if parent_key:
+        used_parent_counts[parent_key] += 1
+
+
+def _video_bridge_shot(
+    *,
+    source: Shot,
+    asset: MaterialAsset,
+    duration: float,
+    index: int,
+) -> Shot:
+    return Shot(
+        shot_id=f"{source.shot_id}_video_bridge_{index}",
+        segment_id=source.segment_id,
+        order=source.order,
+        duration=duration,
+        visual_engine="broll",
+        visual_prompt=_open_video_prompt_from_asset(asset),
+        caption_overlay="",
+        transition_in="cut",
+        transition_out=source.transition_out or "cut",
+        scene_position=source.scene_position or "insert",
+        asset_status="planned",
+    )
+
+
+def _motion_bridge_shot(
+    *,
+    source: Shot,
+    segment: object | None,
+    duration: float,
+    index: int,
+) -> Shot:
+    # If no real bridge footage is available, hold black instead of inventing a
+    # synthetic card or generated image. This keeps the narration honest: no
+    # visual evidence is better than a misleading filler.
+    return Shot(
+        shot_id=f"{source.shot_id}_blank_bridge_{index}",
+        segment_id=source.segment_id,
+        order=source.order,
+        duration=duration,
+        visual_engine="blank",
+        visual_prompt="no_real_material_for_visual_bridge",
+        caption_overlay="",
+        transition_in="cut",
+        transition_out=source.transition_out or "cut",
+        scene_position=source.scene_position or "insert",
+        asset_status="planned",
+    )
+
+
+def _split_overlong_visual_shots(
+    storyboard: Storyboard,
+    script: Script,
+    material_pack: MaterialPack | None,
+    config: dict,
+    *,
+    max_parent_reuse: int = 2,
+) -> dict:
+    """Break long screenshots/animations before render so one visual never drags.
+
+    The renderer aligns shots to the voice segment. If a segment only has one
+    screenshot or animation, that single visual can be stretched for 8-14 seconds.
+    Split it and use ready video snippets as bridges when possible.
+    """
+    max_single = _max_single_shot_seconds(config)
+    max_screenshot = _max_screenshot_shot_seconds(config)
+    videos = _ready_open_video_assets(material_pack)
+    segment_by_id = _segment_by_id(script)
+    used_asset_ids: set[str] = set()
+    used_clip_keys: set[str] = set()
+    used_parent_counts: Counter[str] = Counter()
+    for shot in storyboard.shots:
+        _mark_used_video_prompt(shot, used_asset_ids, used_clip_keys, used_parent_counts)
+
+    split = 0
+    video_bridges = 0
+    motion_bridges = 0
+    out: list[Shot] = []
+    for shot in sorted(storyboard.shots, key=lambda item: item.order):
+        limit = max_screenshot if shot.visual_engine in {"screenshot", "screen_capture"} else max_single
+        if shot.visual_engine in {"reaction", "freeze_frame"} or shot.duration <= limit + 0.05:
+            out.append(shot)
+            continue
+
+        original_duration = float(shot.duration)
+        shot.duration = min(original_duration, limit)
+        out.append(shot)
+        split += 1
+        remaining = original_duration - shot.duration
+        bridge_index = 1
+        segment = segment_by_id.get(shot.segment_id)
+        while remaining > 0.35:
+            duration = min(max_single, remaining)
+            asset = _pick_video_asset_for_shot(
+                videos,
+                shot.segment_id,
+                used_asset_ids,
+                used_clip_keys,
+                used_parent_counts,
+                query_text=_segment_material_query(shot, script) or _shot_material_query(shot, script),
+                allow_cross_segment=True,
+                fallback_index=video_bridges,
+                max_parent_reuse=max_parent_reuse,
+            )
+            if asset:
+                bridge = _video_bridge_shot(source=shot, asset=asset, duration=duration, index=bridge_index)
+                used_asset_ids.add(asset.asset_id)
+                used_clip_keys.add(_video_clip_key(asset))
+                used_parent_counts[_video_parent_key(asset)] += 1
+                video_bridges += 1
+            else:
+                bridge = _motion_bridge_shot(source=shot, segment=segment, duration=duration, index=bridge_index)
+                motion_bridges += 1
+            out.append(bridge)
+            remaining -= duration
+            bridge_index += 1
+
+    for order, item in enumerate(out, start=1):
+        item.order = order
+    storyboard.shots = out
+    return {
+        "overlong_visual_shots_split": split,
+        "overlong_visual_video_bridges": video_bridges,
+        "overlong_visual_motion_bridges": motion_bridges,
     }
 
 
@@ -2281,11 +2739,13 @@ def _boost_storyboard_video_ratio(
         purpose = (getattr(segment, "purpose", "") or "").lower()
         if purpose in {"hook", "data"}:
             return False
-        if shot.visual_engine in {"broll", "animation", "freeze_frame", "reaction"}:
+        if shot.visual_engine == "broll":
+            return _broll_prompt_data(shot) is None
+        if shot.visual_engine in {"animation", "freeze_frame", "reaction"}:
             return False
         return shot.visual_engine in {"screenshot", "image_motion", "code_video", "clip_search", "html_anim"}
 
-    video_shots = [shot for shot in storyboard.shots if shot.visual_engine == "broll"]
+    video_shots = [shot for shot in storyboard.shots if _broll_prompt_data(shot)]
     ratio_scope = [
         shot
         for shot in storyboard.shots
@@ -2413,6 +2873,7 @@ def _inject_material_pack_assets(
     *,
     material_mode: str = "balanced",
     max_parent_reuse: int = 2,
+    max_screenshot_reuse_per_url: int = 1,
     max_video_query_shots_without_ready_videos: int = 4,
     scene_plan_by_segment: dict[str, dict] | None = None,
 ) -> dict:
@@ -2442,28 +2903,29 @@ def _inject_material_pack_assets(
     # placements can put a good source on the wrong segment; pre-reserving
     # those URLs prevents us from moving the source back to the evidence beat
     # that actually needs it.
-    used_screenshot_urls: set[str] = set()
-    used_screenshot_ids: set[str] = set()
+    used_screenshot_counts: Counter[str] = Counter()
+    max_screenshot_reuse_per_url = max(1, int(max_screenshot_reuse_per_url or 1))
+
+    def screenshot_key(asset: MaterialAsset) -> str:
+        return (_asset_url(asset) or asset.local_path or asset.asset_id).lower()
 
     def screenshot_available(asset: MaterialAsset) -> bool:
-        url = _asset_url(asset).lower()
-        if asset.asset_id in used_screenshot_ids:
-            return False
-        return not (url and url in used_screenshot_urls)
+        key = screenshot_key(asset)
+        return used_screenshot_counts[key] < max_screenshot_reuse_per_url
 
     def mark_screenshot_used(asset: MaterialAsset) -> None:
-        used_screenshot_ids.add(asset.asset_id)
-        url = _asset_url(asset).lower()
-        if url:
-            used_screenshot_urls.add(url)
+        used_screenshot_counts[screenshot_key(asset)] += 1
 
     def next_unused_screenshot() -> MaterialAsset | None:
         nonlocal screenshot_i
-        for idx in range(screenshot_i, len(screenshots)):
+        if not screenshots:
+            return None
+        for offset in range(len(screenshots)):
+            idx = (screenshot_i + offset) % len(screenshots)
             asset = screenshots[idx]
-            screenshot_i = idx + 1
             if not screenshot_available(asset):
                 continue
+            screenshot_i = (idx + 1) % len(screenshots)
             mark_screenshot_used(asset)
             return asset
         return None
@@ -2975,7 +3437,7 @@ def run(state: PipiState) -> PipiState:
 
 按 prompt 给出 storyboard JSON。**特别注意**：
 - 同一个 scene_anchor_id 至少**连续覆盖 2-3 段**（不要每段切一次场景）
-- image_motion / comfy_image 只是最后兜底；不要主动使用生成图；优先真实截图、本地 open_video、animation、html_anim
+- image_motion / comfy_image 只是最后兜底；不要主动使用生成图；优先真实截图、本地 semantic_clip/video_clip、animation
 - comfy_image 只能用于明确缺真实素材的概念补画面，不能作为来源证据，不能伪装成真实截图/新闻现场
 - 整片 scene_anchor 切换 ≤ 4 次
 - 凡是段落讲数据 → 必须用 animation
@@ -2983,14 +3445,14 @@ def run(state: PipiState) -> PipiState:
 - 凡是段落讲推文/论文/新闻 → 必须用 screenshot（从 materials 里挑）
 - 如果 materials 里有 semantic_clip，优先按 segment_id 匹配使用 broll；不要随意换到不相关段落
 - 如果素材包里有 ready/candidate 的 web_screenshot 或 open_image，优先把它们用于 evidence/reveal 段
-- 如果素材包里有 ready 且 local 不为空的 open_video，必须把 1-2 个 setup/reveal/evidence 段做成 broll，visual_prompt 填 local 路径或该素材 JSON
-- 如果 story_package 标记某段 coverage_status=missing，只能用 html_anim/animation/code_video 承接，不能编造来源截图或本地视频；优先用 html_anim 的 transition_card / process_card，用面向观众的事实背景表达
+- 如果素材包里有 ready 且 local 不为空的 semantic_clip/video_clip，必须把 1-2 个 setup/reveal/evidence 段做成 broll，visual_prompt 填该素材 JSON，保留 start_seconds/end_seconds/clip_key
+- 如果 story_package 标记某段 coverage_status=missing，只能用无字 image_motion 或数据 animation 承接，不能编造来源截图或本地视频
 - material_backfill_requests 是内部补素材任务；当前 run 不要假装已经抓到了，也不要把“资料缺口 / 二次补抓 / 导演重排 / 转场补位”等内部流程词写进画面
 - ai_video_placeholders 是未来预留位，当前 enabled=false，不要调用 AI 视频，也不要写成已生成视频
 - 如果素材包里只有 video_query，不要假装已经有本地视频，仍使用 clip_search 引擎
 - failed/skipped 或不可访问来源不能作为视觉主线，不要生成它们的 source card
 - code_video / freeze_frame / reaction 加起来 ≤ 3 个
-- 结构化资料卡优先用 html_anim 或 animation；html_anim 的 visual_prompt 必须是 pipi.v1 VisualSpec JSON
+- 不要生成 transition_card / process_card / material_gap_card；结构化数字只允许用 animation 或 data_card
 - 画面里不要渲染与字幕相同的大段文案；code_video 只给数字、时间线、对比表这类结构化信息用
 - hook/punchline 不要用整句文字定格卡，优先使用当天代表性截图、本地 open_video 或本地 HTML/Canvas 动效
 """
@@ -3051,6 +3513,7 @@ def run(state: PipiState) -> PipiState:
             material_pack,
             material_mode=material_mode,
             max_parent_reuse=max_parent_reuse,
+            max_screenshot_reuse_per_url=_max_screenshot_reuse_per_url(state.config),
             max_video_query_shots_without_ready_videos=_max_video_query_shots_without_ready_videos(state.config),
             scene_plan_by_segment=_scene_plan_by_segment(state),
         )
@@ -3104,7 +3567,27 @@ def run(state: PipiState) -> PipiState:
     material_injection.update(
         _dedupe_storyboard_video_clips(sb, material_pack, max_parent_reuse=max_parent_reuse)
     )
+    material_injection.update(
+        _split_overlong_semantic_broll(
+            sb,
+            script,
+            material_pack,
+            state.config,
+            max_parent_reuse=max_parent_reuse,
+        )
+    )
+    material_injection.update(
+        _split_overlong_visual_shots(
+            sb,
+            script,
+            material_pack,
+            state.config,
+            max_parent_reuse=max_parent_reuse,
+        )
+    )
     material_injection.update(_replace_weak_html_anim_cards(sb, script))
+    if bool((((state.config or {}).get("director", {}) or {}).get("blank_unsupported_animation", True))):
+        material_injection.update(_replace_unsupported_animation_fillers(sb, script))
     material_injection.update(_sanitize_storyboard_public_text(sb, script))
     material_injection["material_mode"] = material_mode
     if used_director_fallback:

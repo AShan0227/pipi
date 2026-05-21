@@ -16,11 +16,14 @@ from agents.director import (
     _open_video_prompt_from_asset,
     _pick_video_asset_for_shot,
     _replace_generic_open_images_with_transition_bridges,
+    _replace_unsupported_animation_fillers,
     _replace_weak_html_anim_cards,
     _replace_with_segment_keyword_motion,
     _safe_material_screenshot_targets,
     _sanitize_storyboard_public_text,
     _segment_metrics,
+    _split_overlong_semantic_broll,
+    _split_overlong_visual_shots,
     _trim_redundant_animation_body,
 )
 from core.state import MaterialAsset, MaterialPack, PipiState, Script, Segment, Shot, Storyboard
@@ -141,10 +144,127 @@ def test_material_gap_card_hides_internal_pipeline_terms():
 
     director_module._demote_to_material_gap_card(shot, "utility: 避免重复视频片段")
 
-    assert shot.visual_engine == "html_anim"
+    assert shot.visual_engine == "blank"
     assert "避免重复视频片段" not in shot.visual_prompt
     assert "utility:" not in shot.visual_prompt
-    assert "换个角度看" in shot.visual_prompt
+    assert shot.visual_prompt == "material_gap_hidden_no_real_source"
+
+
+def test_bound_video_hint_keeps_clip_timing_metadata():
+    segment = Segment(
+        seg_id="seg_1",
+        order=1,
+        purpose="setup",
+        text="DeepSeek V4 这段要看对应视频",
+        visual_hint=(
+            "material_id=mat_video; kind=video_clip; title=DeepSeek V4 scene; "
+            "source_url=https://example.com/video; local_path=/tmp/source.mp4; "
+            "clip_key=mat_video:7.00:12.00; parent_key=mat_video; "
+            "start_seconds=7.0; end_seconds=12.0; "
+            "source_scene_key=mat_video:scene:1; scene_detector=pyscenedetect_content"
+        ),
+    )
+
+    bound = director_module._bound_visual_from_segment(segment)
+
+    assert bound is not None
+    engine, prompt = bound
+    payload = director_module.json.loads(prompt)
+    assert engine == "broll"
+    assert payload["start_seconds"] == 7.0
+    assert payload["end_seconds"] == 12.0
+    assert payload["clip_key"] == "mat_video:7.00:12.00"
+    assert payload["source_scene_key"] == "mat_video:scene:1"
+
+
+def test_open_video_prompt_carries_action_unit_and_audio_policy(tmp_path):
+    video = tmp_path / "source.mp4"
+    video.write_bytes(b"video")
+    asset = MaterialAsset(
+        asset_id="mat_video",
+        kind="semantic_clip",
+        provider="source:indexed",
+        source_url="https://example.com/video",
+        title="Complete product workflow",
+        local_path=str(video),
+        status="ready",
+        purpose="setup",
+        metadata={
+            "clip_key": "mat_video:2.00:5.00",
+            "parent_asset_id": "mat_video",
+            "start_seconds": 2.0,
+            "end_seconds": 5.0,
+            "material_role": "action_demo",
+            "source_audio_policy": "duck",
+            "action_unit_id": "mat_video:2.00:5.00:au:scene_0",
+            "complete_action": True,
+            "keep_whole_action": True,
+            "action_unit_boundary_source": "pyscenedetect_content",
+            "action_units": [
+                {
+                    "unit_id": "mat_video:2.00:5.00:au:scene_0",
+                    "start_seconds": 2.0,
+                    "end_seconds": 5.0,
+                    "complete_action": True,
+                    "keep_whole_action": True,
+                    "boundary_source": "pyscenedetect_content",
+                }
+            ],
+        },
+    )
+
+    payload = director_module.json.loads(_open_video_prompt_from_asset(asset))
+
+    assert payload["action_unit_id"] == "mat_video:2.00:5.00:au:scene_0"
+    assert payload["complete_action"] is True
+    assert payload["keep_whole_action"] is True
+    assert payload["source_audio_policy"] == "duck"
+    assert payload["action_units"][0]["boundary_source"] == "pyscenedetect_content"
+
+
+def test_unstructured_broll_is_rebound_to_real_video_asset(tmp_path):
+    video = tmp_path / "source.mp4"
+    video.write_bytes(b"video")
+    storyboard = Storyboard(
+        script_id="script_1",
+        shots=[
+            Shot(
+                shot_id="shot_raw_broll",
+                segment_id="seg_1",
+                order=1,
+                duration=3,
+                visual_engine="broll",
+                visual_prompt="AI news documentary b-roll, no readable text",
+            )
+        ],
+    )
+    pack = MaterialPack(
+        topic_id="topic_1",
+        assets=[
+            MaterialAsset(
+                asset_id="mat_video",
+                kind="video_clip",
+                provider="source:indexed",
+                source_url="https://example.com/source.mp4",
+                title="Real source clip",
+                local_path=str(video),
+                status="ready",
+                metadata={
+                    "parent_asset_id": "mat_video",
+                    "clip_key": "mat_video:1.00:4.00",
+                    "start_seconds": 1.0,
+                    "end_seconds": 4.0,
+                },
+            )
+        ],
+    )
+
+    report = _dedupe_storyboard_video_clips(storyboard, pack, max_parent_reuse=1)
+
+    payload = director_module.json.loads(storyboard.shots[0].visual_prompt)
+    assert report["deduped_video_replacements"] == 1
+    assert payload["kind"] == "semantic_clip"
+    assert payload["local_path"] == str(video)
 
 
 def test_segment_metrics_ignore_calendar_dates():
@@ -358,7 +478,7 @@ def test_text_metric_html_anim_card_without_real_material_becomes_animation():
     report = _replace_weak_html_anim_cards(storyboard, script)
 
     assert report["weak_html_anim_cards_downgraded"] == 1
-    assert storyboard.shots[0].visual_engine == "animation"
+    assert storyboard.shots[0].visual_engine == "blank"
     assert "信息补充" not in storyboard.shots[0].visual_prompt
 
 
@@ -440,7 +560,7 @@ def test_transition_card_is_not_protected_by_segment_metrics():
     report = _replace_weak_html_anim_cards(storyboard, script)
 
     assert report["weak_html_anim_cards_downgraded"] == 1
-    assert storyboard.shots[0].visual_engine == "animation"
+    assert storyboard.shots[0].visual_engine == "blank"
     assert "信息补充" not in storyboard.shots[0].visual_prompt
 
 
@@ -728,8 +848,8 @@ def test_inject_material_pack_assets_routes_local_video_and_removes_failed_sourc
     assert result["local_videos"] == 1
     assert any(shot.visual_engine == "broll" and str(local_video) in shot.visual_prompt for shot in storyboard.shots)
     bad_source = next(shot for shot in storyboard.shots if shot.shot_id == "shot_bad_source")
-    assert bad_source.visual_engine == "html_anim"
-    assert str(local_shot) not in bad_source.visual_prompt
+    assert bad_source.visual_engine == "blank"
+    assert "https://openai.com/news/different-blocked-page" not in bad_source.visual_prompt
 
 
 def test_representative_opening_replaces_hook_card_with_ready_source(tmp_path):
@@ -1311,10 +1431,7 @@ def test_inject_material_pack_assets_rejects_unrelated_generic_video_for_named_s
     result = _inject_material_pack_assets(storyboard, script, pack)
 
     assert result["local_videos"] == 0
-    assert storyboard.shots[0].visual_engine == "html_anim"
-    spec = parse_visual_spec(storyboard.shots[0].visual_prompt)
-    assert spec is not None
-    assert spec.component == "transition_card"
+    assert storyboard.shots[0].visual_engine == "blank"
     assert "资料缺口" not in storyboard.shots[0].visual_prompt
     assert "二次补抓" not in storyboard.shots[0].visual_prompt
     assert "导演重排" not in storyboard.shots[0].visual_prompt
@@ -1440,10 +1557,10 @@ def test_inject_material_pack_assets_demotes_uncovered_image_motion_to_local_ani
     result = _inject_material_pack_assets(storyboard, script, pack)
 
     assert storyboard.shots[0].visual_engine == "image_motion"
-    assert storyboard.shots[1].visual_engine == "html_anim"
+    assert storyboard.shots[1].visual_engine == "blank"
     assert result["image_motion_demoted_to_card"] == 1
     assert result["remaining_image_motion"] == 1
-    assert parse_visual_spec(storyboard.shots[1].visual_prompt).component == "transition_card"
+    assert storyboard.shots[1].visual_prompt == "material_gap_hidden_no_real_source"
 
 
 def test_inject_material_pack_assets_uses_relevant_screenshot_for_paper_segment(tmp_path):
@@ -1742,6 +1859,60 @@ def test_inject_material_pack_assets_dedupes_duplicate_semantic_clip_keys(tmp_pa
     assert '"start_seconds": 12.0' in prompts[0]
 
 
+def test_inject_material_pack_assets_can_reuse_screenshot_with_configured_cap(tmp_path):
+    image = tmp_path / "source.png"
+    image.write_bytes(b"png")
+    script = Script(
+        topic_id="topic_1",
+        title="AI daily news",
+        hook="",
+        segments=[
+            Segment(seg_id=f"seg_{idx}", order=idx, purpose="evidence", text="OpenAI ChatGPT 发布信号")
+            for idx in range(3)
+        ],
+        outro="",
+    )
+    storyboard = Storyboard(
+        script_id=script.script_id,
+        shots=[
+            Shot(
+                shot_id=f"shot_{idx}",
+                segment_id=f"seg_{idx}",
+                order=idx,
+                duration=3,
+                visual_engine="image_motion",
+                visual_prompt="abstract bridge",
+            )
+            for idx in range(3)
+        ],
+    )
+    pack = MaterialPack(
+        topic_id="topic_1",
+        assets=[
+            MaterialAsset(
+                kind="web_screenshot",
+                provider="playwright",
+                source_url="https://openai.com/news/chatgpt",
+                title="OpenAI ChatGPT 发布信号",
+                purpose="OpenAI ChatGPT 发布信号",
+                local_path=str(image),
+                status="ready",
+            )
+        ],
+    )
+
+    _inject_material_pack_assets(
+        storyboard,
+        script,
+        pack,
+        max_screenshot_reuse_per_url=2,
+    )
+
+    screenshot_count = sum(shot.visual_engine == "screenshot" for shot in storyboard.shots)
+    assert screenshot_count == 2
+    assert sum("source.png" in (shot.visual_prompt or "") for shot in storyboard.shots) == 2
+
+
 def test_dedupe_storyboard_video_clips_replaces_llm_duplicate_broll(tmp_path):
     local_video = tmp_path / "clip.webm"
     replacement_video = tmp_path / "replacement.webm"
@@ -1875,10 +2046,8 @@ def test_dedupe_storyboard_video_clips_allows_limited_same_parent_variety(tmp_pa
     assert result["deduped_video_demotions"] == 1
     assert storyboard.shots[1].visual_engine == "broll"
     assert '"clip_key": "video:18.00:23.00"' in storyboard.shots[1].visual_prompt
-    assert storyboard.shots[2].visual_engine == "html_anim"
-    spec = parse_visual_spec(storyboard.shots[2].visual_prompt)
-    assert spec is not None
-    assert spec.component == "transition_card"
+    assert storyboard.shots[2].visual_engine == "blank"
+    assert storyboard.shots[2].visual_prompt == "material_gap_hidden_no_real_source"
 
 
 def test_dedupe_storyboard_screenshots_replaces_repeated_source_cards(tmp_path):
@@ -2107,10 +2276,11 @@ def test_replace_generic_open_images_with_transition_bridges_thins_repeated_stoc
 
     result = _replace_generic_open_images_with_transition_bridges(storyboard, script, max_bridges=2)
 
-    bridges = [shot for shot in storyboard.shots if shot.visual_engine == "html_anim"]
+    bridges = [shot for shot in storyboard.shots if shot.visual_engine == "image_motion"]
     assert result["transition_bridges"] == 2
     assert len(bridges) == 2
-    assert all(parse_visual_spec(shot.visual_prompt) for shot in bridges)
+    assert all("no readable text" in shot.visual_prompt for shot in bridges)
+    assert all(not parse_visual_spec(shot.visual_prompt) for shot in bridges)
 
 
 def test_segment_visual_alignment_replaces_wrong_real_material():
@@ -2154,14 +2324,225 @@ def test_segment_visual_alignment_replaces_wrong_real_material():
 
     result = _enforce_segment_visual_alignment(storyboard, script)
 
-    assert result["misaligned_factual_shots_replaced"] == 2
-    assert storyboard.shots[0].visual_engine == "html_anim"
-    assert storyboard.shots[1].visual_engine == "html_anim"
-    spec = parse_visual_spec(storyboard.shots[0].visual_prompt)
-    assert spec is not None
-    assert spec.component == "process_card"
-    assert "闪烁 Bug" in spec.title
-    assert spec.body == ""
+    assert result["misaligned_factual_shots_replaced"] == 1
+    assert storyboard.shots[0].visual_engine == "image_motion"
+    assert storyboard.shots[1].visual_engine == "animation"
+    assert "no title card" in storyboard.shots[0].visual_prompt
+
+
+def test_overlong_semantic_broll_is_split_instead_of_looped():
+    script = Script(
+        topic_id="topic_1",
+        title="AI daily",
+        hook="先看一个变化",
+        outro="下条继续。",
+        segments=[
+            Segment(
+                seg_id="seg_data",
+                order=1,
+                purpose="data",
+                text="异常分数 0.87 触发回滚判断",
+                visual_style="animation",
+                visual_hint=(
+                    "material_id=research_pack.animation_data.2; kind=animation_data; "
+                    "title=Agent 为什么触发 rollback; query=Agent 为什么触发 rollback"
+                ),
+            )
+        ],
+    )
+    storyboard = Storyboard(
+        script_id=script.script_id,
+        shots=[
+            Shot(
+                shot_id="shot_video",
+                segment_id="seg_data",
+                order=1,
+                duration=9.0,
+                visual_engine="broll",
+                visual_prompt=(
+                    '{"kind":"semantic_clip","local_path":"clip.mp4",'
+                    '"start_seconds":11.0,"end_seconds":13.0,'
+                    '"clip_key":"clip:11:13","source_scene_key":"scene:1"}'
+                ),
+            )
+        ],
+    )
+
+    result = _split_overlong_semantic_broll(storyboard, script)
+
+    assert result["overlong_semantic_broll_split"] == 1
+    assert storyboard.shots[0].duration == 2.0
+    assert result["overlong_semantic_broll_blank_fillers"] == 2
+    assert any(shot.visual_engine == "blank" for shot in storyboard.shots[1:])
+
+
+def test_overlong_semantic_broll_uses_real_video_bridge_when_available(tmp_path: Path):
+    video_path = tmp_path / "bridge.mp4"
+    video_path.write_bytes(b"fake-video")
+    script = Script(
+        topic_id="topic_1",
+        title="AI daily",
+        hook="先看一个变化",
+        outro="下条继续。",
+        segments=[
+            Segment(seg_id="seg_data", order=1, purpose="evidence", text="企业客户正在真实使用这个工作流")
+        ],
+    )
+    storyboard = Storyboard(
+        script_id=script.script_id,
+        shots=[
+            Shot(
+                shot_id="shot_video",
+                segment_id="seg_data",
+                order=1,
+                duration=8.0,
+                visual_engine="broll",
+                visual_prompt=(
+                    '{"kind":"semantic_clip","local_path":"clip.mp4",'
+                    '"start_seconds":11.0,"end_seconds":13.0,'
+                    '"clip_key":"clip:11:13","source_scene_key":"scene:1"}'
+                ),
+            )
+        ],
+    )
+    material_pack = MaterialPack(
+        topic_id="topic_1",
+        assets=[
+            MaterialAsset(
+                asset_id="clip_bridge",
+                kind="semantic_clip",
+                status="ready",
+                local_path=str(video_path),
+                source_url="https://example.com/bridge",
+                title="Enterprise customer workflow",
+                purpose="企业客户真实使用工作流",
+                metadata={
+                    "segment_id": "seg_data",
+                    "clip_key": "clip_bridge:2:6",
+                    "parent_asset_id": "video_bridge",
+                    "start_seconds": 2,
+                    "end_seconds": 6,
+                    "complete_action": True,
+                    "match_score": 0.8,
+                },
+            )
+        ],
+    )
+
+    result = _split_overlong_semantic_broll(storyboard, script, material_pack)
+
+    assert result["overlong_semantic_broll_split"] == 1
+    assert result["overlong_semantic_broll_video_fillers"] == 1
+    assert any(shot.visual_engine == "broll" and str(video_path) in shot.visual_prompt for shot in storyboard.shots[1:])
+
+
+def test_split_overlong_screenshot_uses_ready_video_bridge(tmp_path: Path):
+    video_path = tmp_path / "source.mp4"
+    video_path.write_bytes(b"fake-video")
+    script = Script(
+        topic_id="topic_1",
+        title="AI daily",
+        hook="先看一个变化",
+        outro="下条继续。",
+        segments=[
+            Segment(
+                seg_id="seg_source",
+                order=1,
+                purpose="evidence",
+                text="这条来源说明了企业客户为什么开始动。",
+            )
+        ],
+    )
+    storyboard = Storyboard(
+        script_id=script.script_id,
+        shots=[
+            Shot(
+                shot_id="shot_source",
+                segment_id="seg_source",
+                order=1,
+                duration=8.0,
+                visual_engine="screenshot",
+                visual_prompt='{"kind":"web_screenshot","url":"https://example.com/source","local_path":"/tmp/source.png"}',
+            )
+        ],
+    )
+    material_pack = MaterialPack(
+        topic_id="topic_1",
+        assets=[
+            MaterialAsset(
+                asset_id="clip_1",
+                kind="semantic_clip",
+                status="ready",
+                local_path=str(video_path),
+                source_url="https://example.com/video",
+                title="Enterprise customer workflow",
+                purpose="企业客户开始使用",
+                metadata={
+                    "segment_id": "seg_source",
+                    "clip_key": "clip_1:2:5",
+                    "parent_asset_id": "video_1",
+                    "start_seconds": 2,
+                    "end_seconds": 5,
+                    "match_score": 0.8,
+                },
+            )
+        ],
+    )
+
+    result = _split_overlong_visual_shots(
+        storyboard,
+        script,
+        material_pack,
+        {
+            "director": {
+                "material_usage": {
+                    "max_single_shot_seconds": 4.2,
+                    "max_screenshot_shot_seconds": 3.4,
+                }
+            }
+        },
+        max_parent_reuse=2,
+    )
+
+    assert result["overlong_visual_shots_split"] == 1
+    assert storyboard.shots[0].duration == 3.4
+    assert any(shot.visual_engine == "broll" for shot in storyboard.shots[1:])
+    assert max(shot.duration for shot in storyboard.shots) <= 4.2
+
+
+def test_video_dedupe_rejects_different_clips_from_same_scene():
+    storyboard = Storyboard(
+        script_id="script",
+        shots=[
+            Shot(
+                shot_id="shot_a",
+                segment_id="seg_setup",
+                order=1,
+                duration=3,
+                visual_engine="broll",
+                visual_prompt=(
+                    '{"kind":"semantic_clip","local_path":"clip.mp4",'
+                    '"clip_key":"clip:0:3","source_scene_key":"scene:1","parent_key":"video_1"}'
+                ),
+            ),
+            Shot(
+                shot_id="shot_b",
+                segment_id="seg_setup",
+                order=2,
+                duration=3,
+                visual_engine="broll",
+                visual_prompt=(
+                    '{"kind":"semantic_clip","local_path":"clip.mp4",'
+                    '"clip_key":"clip:3:6","source_scene_key":"scene:1","parent_key":"video_1"}'
+                ),
+            ),
+        ],
+    )
+
+    result = _dedupe_storyboard_video_clips(storyboard, MaterialPack(topic_id="topic", assets=[]), max_parent_reuse=4)
+
+    assert result["deduped_video_demotions"] == 1
+    assert storyboard.shots[1].visual_engine != "broll"
 
 
 def test_sanitize_storyboard_public_text_removes_internal_material_words():
@@ -2324,9 +2705,45 @@ def test_keyword_motion_does_not_turn_opinion_into_second_subtitles():
     _replace_with_segment_keyword_motion(shot, segment)
 
     spec = parse_visual_spec(shot.visual_prompt)
-    assert spec is not None
-    assert spec.title == "模型进入业务"
-    assert spec.subtitle == ""
-    assert spec.body == ""
-    assert all("但今天真正的信号" not in str(item) for item in spec.items)
-    assert all(len(str(item)) <= 12 for item in spec.items)
+    assert spec is None
+    assert shot.visual_engine == "image_motion"
+    assert "no title card" in shot.visual_prompt
+    assert "但今天真正的信号" not in shot.visual_prompt
+
+
+def test_unsupported_concept_animation_becomes_blank_hold():
+    script = Script(
+        topic_id="topic_1",
+        title="AI daily",
+        hook="先看",
+        outro="下条继续。",
+        segments=[Segment(seg_id="seg_1", order=1, purpose="opinion", text="这里缺少真实素材。")],
+    )
+    storyboard = Storyboard(
+        script_id=script.script_id,
+        shots=[
+            Shot(
+                shot_id="shot_flow",
+                segment_id="seg_1",
+                order=1,
+                duration=3,
+                visual_engine="animation",
+                visual_prompt='{"chart":"flow","title":"买默认路径","steps":["API","SDK"]}',
+            ),
+            Shot(
+                shot_id="shot_bar",
+                segment_id="seg_1",
+                order=2,
+                duration=3,
+                visual_engine="animation",
+                visual_prompt='{"chart":"bar","title":"关键数字","data":{"A":1,"B":2}}',
+            ),
+        ],
+    )
+
+    result = _replace_unsupported_animation_fillers(storyboard, script)
+
+    assert result["unsupported_animation_fillers_blank"] == 1
+    assert storyboard.shots[0].visual_engine == "blank"
+    assert storyboard.shots[0].caption_overlay == ""
+    assert storyboard.shots[1].visual_engine == "animation"

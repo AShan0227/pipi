@@ -79,6 +79,15 @@ def _simulate_one(persona: dict, script_text: str, state: PipiState) -> list[Com
 def run(state: PipiState) -> PipiState:
     if not state.final_script:
         return state
+    cfg = ((state.config or {}).get("audience_simulation", {}) or {})
+    if cfg.get("enabled") is False:
+        state.add_decision(
+            agent="audience",
+            decision_type="audience_simulation_skipped",
+            chosen={"reason": "disabled"},
+            confidence=0.8,
+        )
+        return state
 
     personas = _load_personas()
     if not personas:

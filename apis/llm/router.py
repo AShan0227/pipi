@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import time
 from dataclasses import dataclass
 from typing import Any, Callable, Literal
 
@@ -17,6 +18,76 @@ Tier = Literal["primary", "fast", "fallback"]
 
 class LLMRouteError(RuntimeError):
     pass
+
+
+_ROUTE_COOLDOWNS: dict[tuple[str, str], tuple[float, str]] = {}
+
+
+def _route_circuit_enabled() -> bool:
+    return os.getenv("PIPI_LLM_ROUTE_CIRCUIT_BREAKER", "1") != "0"
+
+
+def _route_cooldown_seconds() -> float:
+    try:
+        return max(0.0, float(os.getenv("PIPI_LLM_ROUTE_COOLDOWN_SECONDS", "600")))
+    except Exception:
+        return 600.0
+
+
+def _looks_like_unavailable_route(error: Exception) -> bool:
+    text = str(error).lower()
+    return any(
+        marker in text
+        for marker in [
+            "timeout",
+            "timed out",
+            "read timed out",
+            "connect timeout",
+            "deadline",
+            "temporarily unavailable",
+            "401",
+            "403",
+            "unauthorized",
+            "forbidden",
+            "failed to authent",
+            "authentication",
+            "invalid api key",
+            "api key",
+        ]
+    )
+
+
+def _cooldown_key(tier: str, route_name: str) -> tuple[str, str]:
+    return (tier, route_name)
+
+
+def _cooldown_reason(tier: str, route_name: str) -> str | None:
+    if not _route_circuit_enabled():
+        return None
+    key = _cooldown_key(tier, route_name)
+    until, reason = _ROUTE_COOLDOWNS.get(key, (0.0, ""))
+    now = time.time()
+    if until <= now:
+        _ROUTE_COOLDOWNS.pop(key, None)
+        return None
+    return f"cooldown {int(until - now)}s after recent failure: {reason[:160]}"
+
+
+def _mark_route_failure(tier: str, route_name: str, error: Exception) -> None:
+    if not _route_circuit_enabled() or not _looks_like_unavailable_route(error):
+        return
+    cooldown = _route_cooldown_seconds()
+    if cooldown <= 0:
+        return
+    _ROUTE_COOLDOWNS[_cooldown_key(tier, route_name)] = (
+        time.time() + cooldown,
+        str(error),
+    )
+
+
+def clear_route_cooldowns() -> None:
+    """Testing/diagnostic helper."""
+    _ROUTE_COOLDOWNS.clear()
 
 
 @dataclass(frozen=True)
@@ -39,6 +110,10 @@ class RouterLLMClient:
             if not route.configured and os.getenv("PIPI_LLM_SKIP_UNCONFIGURED", "1") != "0":
                 skipped.append(f"{route.name}: {route.reason}")
                 continue
+            cooldown_reason = _cooldown_reason(self.tier, route.name)
+            if cooldown_reason:
+                skipped.append(f"{route.name}: {cooldown_reason}")
+                continue
             try:
                 client = route.factory()
                 result, meta = getattr(client, method)(*args, **kwargs)
@@ -50,9 +125,11 @@ class RouterLLMClient:
                     meta["route_errors"] = errors[-3:]
                 if skipped:
                     meta["route_skipped"] = skipped[-5:]
+                _ROUTE_COOLDOWNS.pop(_cooldown_key(self.tier, route.name), None)
                 return result, meta
             except Exception as e:
                 errors.append(f"{route.name}: {str(e)[:240]}")
+                _mark_route_failure(self.tier, route.name, e)
                 continue
 
         details = "; ".join(errors + skipped)

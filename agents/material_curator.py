@@ -12,6 +12,15 @@ import re
 from collections import Counter
 from pathlib import Path
 
+from core.footage_policy import (
+    action_units_from_metadata,
+    preferred_action_unit,
+    role_for_asset_kind,
+    source_audio_policy_for_role,
+)
+from core.material_contract import bind_script_to_material
+from core.material_memory import search as search_material_memory
+from core.segment_contract import refresh_segment_contracts
 from core.story_package import build_story_package, save_story_package
 from core.state import MaterialAsset, PipiState, Segment
 from core.visual_semantics import cosine, open_clip_text_embedding
@@ -189,10 +198,16 @@ def _score(query: str, clip: MaterialAsset, cfg: dict | None = None) -> tuple[fl
         visual, visual_terms = _visual_score(query, clip)
         vector = _clip_embedding_score(query, clip, cfg)
         quality = _clip_quality_bonus(clip, cfg)
+        scene = _scene_cut_bonus(clip, cfg)
+        action = _action_unit_bonus(clip, cfg)
         matched = [f"visual:{term}" for term in visual_terms[:5]]
         if vector:
             matched.append("visual:clip_embedding")
-        return visual + vector + quality, matched
+        if scene and matched:
+            matched.append("visual:scene_cut")
+        if action and matched:
+            matched.append("visual:complete_action")
+        return visual + vector + quality + scene + action, matched
     matched = sorted(set(q) & set(c))
     overlap = sum(min(q[t], c[t]) for t in matched)
     lexical = overlap / math.sqrt(max(1, sum(q.values())) * max(1, sum(c.values())))
@@ -215,7 +230,9 @@ def _score(query: str, clip: MaterialAsset, cfg: dict | None = None) -> tuple[fl
     visual, visual_terms = _visual_score(query, clip)
     vector = _clip_embedding_score(query, clip, cfg)
     quality = _clip_quality_bonus(clip, cfg)
-    combined = min(1.0, lexical + boosts + visual + vector + quality)
+    scene = _scene_cut_bonus(clip, cfg)
+    action = _action_unit_bonus(clip, cfg)
+    combined = min(1.0, lexical + boosts + visual + vector + quality + scene + action)
     if specific and not specific_matched:
         # Named products/papers/models are hard constraints. A generic UI clip
         # may be visually adjacent, but using it as evidence for ActCam/UniPool
@@ -227,6 +244,10 @@ def _score(query: str, clip: MaterialAsset, cfg: dict | None = None) -> tuple[fl
     extra_visual_terms = [f"visual:{term}" for term in visual_terms[:5]]
     if vector:
         extra_visual_terms.append("visual:clip_embedding")
+    if scene and (matched or extra_visual_terms):
+        extra_visual_terms.append("visual:scene_cut")
+    if action and (matched or extra_visual_terms):
+        extra_visual_terms.append("visual:complete_action")
     return combined, (matched[:10] + extra_visual_terms)
 
 
@@ -241,8 +262,60 @@ def _clip_quality_bonus(clip: MaterialAsset, cfg: dict | None = None) -> float:
     return min(0.12, max(0.0, quality) * 0.12)
 
 
+def _scene_cut_bonus(clip: MaterialAsset, cfg: dict | None = None) -> float:
+    cfg = cfg or {}
+    if cfg.get("scene_cut_bonus", True) is False:
+        return 0.0
+    metadata = clip.metadata or {}
+    if metadata.get("scene_detector") != "pyscenedetect_content":
+        return 0.0
+    bonus = 0.035
+    try:
+        duration = float(metadata.get("duration_seconds") or 0.0)
+    except Exception:
+        duration = 0.0
+    if 1.2 <= duration <= 7.5:
+        bonus += 0.025
+    try:
+        motion = float(metadata.get("scene_motion_score") or 0.0)
+    except Exception:
+        motion = 0.0
+    bonus += min(0.025, max(0.0, motion) * 0.12)
+    return min(0.085, bonus)
+
+
+def _action_unit_bonus(clip: MaterialAsset, cfg: dict | None = None) -> float:
+    cfg = cfg or {}
+    if cfg.get("action_unit_bonus", True) is False:
+        return 0.0
+    metadata = clip.metadata or {}
+    unit = preferred_action_unit(metadata)
+    if not unit:
+        return 0.0
+    if not unit.get("complete_action"):
+        return 0.0
+    bonus = 0.045
+    if unit.get("keep_whole_action"):
+        bonus += 0.02
+    try:
+        duration = float(unit.get("duration_seconds") or metadata.get("duration_seconds") or 0.0)
+    except Exception:
+        duration = 0.0
+    if 1.2 <= duration <= 8.0:
+        bonus += 0.02
+    try:
+        motion = float(unit.get("motion_score") or metadata.get("scene_motion_score") or 0.0)
+    except Exception:
+        motion = 0.0
+    bonus += min(0.02, max(0.0, motion) * 0.10)
+    return min(0.105, bonus)
+
+
 def _visual_diversity_key(clip: MaterialAsset) -> str:
     metadata = clip.metadata or {}
+    scene_key = str(metadata.get("source_scene_key") or "").strip()
+    if scene_key:
+        return f"scene:{scene_key}"
     key = str(metadata.get("visual_diversity_key") or "").strip()
     if key:
         return key
@@ -262,6 +335,73 @@ def _candidate_clips(assets: list[MaterialAsset]) -> list[MaterialAsset]:
     ]
 
 
+def _memory_clip_asset(record, *, score: float, segment: Segment) -> MaterialAsset | None:
+    if record.kind not in {"video_clip", "semantic_clip", "open_video", "stock_video"}:
+        return None
+    if not record.local_path or not Path(record.local_path).expanduser().exists():
+        return None
+    metadata = dict(record.metadata or {})
+    material_role = role_for_asset_kind(record.kind, purpose=segment.purpose)
+    action_unit = preferred_action_unit(metadata)
+    return MaterialAsset(
+        kind="video_clip",
+        provider=f"{record.provider or 'material_memory'}:memory",
+        source_url=record.source_url,
+        title=record.title,
+        description=record.description,
+        purpose=f"memory recall for {segment.purpose}: {segment.text[:80]}",
+        local_path=record.local_path,
+        status="ready",
+        license=record.license,
+        metadata={
+            **metadata,
+            "memory_hash": record.hash,
+            "memory_asset_id": record.asset_id,
+            "memory_recall_score": round(score, 4),
+            "segment_id": segment.seg_id,
+            "segment_order": segment.order,
+            "segment_purpose": segment.purpose,
+            "material_role": material_role,
+            "source_audio_policy": source_audio_policy_for_role(material_role),
+            "action_units": action_units_from_metadata(metadata),
+            "action_unit_id": str((action_unit or {}).get("unit_id") or ""),
+            "curation_method": "material_memory_recall",
+        },
+    )
+
+
+def _recall_memory_clips(state: PipiState, cfg: dict) -> list[MaterialAsset]:
+    if not state.final_script or cfg.get("material_memory_recall", True) is False:
+        return []
+    limit = int(cfg.get("material_memory_recall_per_segment", 2))
+    if limit <= 0:
+        return []
+    recalled: list[MaterialAsset] = []
+    seen = {
+        _clip_key(asset)
+        for asset in (state.material_pack.assets if state.material_pack else [])
+        if asset.local_path
+    }
+    for segment in state.final_script.segments:
+        if (segment.purpose or "").lower() in {"hook", "punchline", "cta", "outro", "data"}:
+            continue
+        query = _segment_query(segment)
+        try:
+            results = search_material_memory(query, limit=limit, config=state.config)
+        except Exception:
+            continue
+        for result in results:
+            asset = _memory_clip_asset(result.record, score=result.score, segment=segment)
+            if not asset:
+                continue
+            key = _clip_key(asset)
+            if key in seen:
+                continue
+            seen.add(key)
+            recalled.append(asset)
+    return recalled
+
+
 def _clip_key(asset: MaterialAsset) -> str:
     metadata = asset.metadata or {}
     return str(
@@ -276,6 +416,10 @@ def _parent_key(asset: MaterialAsset) -> str:
     return str(metadata.get("parent_asset_id") or asset.source_url or asset.local_path or asset.asset_id)
 
 
+def _source_scene_key(asset: MaterialAsset) -> str:
+    return str((asset.metadata or {}).get("source_scene_key") or "")
+
+
 def _build_semantic_clip(
     segment: Segment,
     clip: MaterialAsset,
@@ -285,6 +429,10 @@ def _build_semantic_clip(
 ) -> MaterialAsset:
     meta = dict(clip.metadata or {})
     query = _segment_query(segment)
+    material_role = role_for_asset_kind(clip.kind, purpose=segment.purpose)
+    source_audio_policy = source_audio_policy_for_role(material_role)
+    action_units = action_units_from_metadata(meta)
+    action_unit = preferred_action_unit(meta)
     return MaterialAsset(
         kind="semantic_clip",
         provider=f"{clip.provider}:semantic",
@@ -302,6 +450,10 @@ def _build_semantic_clip(
             "segment_id": segment.seg_id,
             "segment_order": segment.order,
             "segment_purpose": segment.purpose,
+            "material_role": material_role,
+            "source_audio_policy": source_audio_policy,
+            "action_units": action_units,
+            "action_unit_id": str((action_unit or {}).get("unit_id") or ""),
             "query_text": query,
             "match_score": round(score, 4),
             "matched_terms": matched_terms,
@@ -318,9 +470,14 @@ def run(state: PipiState) -> PipiState:
     if cfg.get("enabled", True) is False:
         return state
 
+    recalled_memory_clips = _recall_memory_clips(state, cfg)
+    if recalled_memory_clips:
+        state.material_pack.assets.extend(recalled_memory_clips)
+
     clips = _candidate_clips(state.material_pack.assets)
     if not clips:
         state.story_package = build_story_package(state)
+        refresh_segment_contracts(state, stage="material_curator")
         story_package_path = save_story_package(state)
         coverage = state.story_package.get("material_coverage", {}) if state.story_package else {}
         backfill = state.story_package.get("material_backfill_requests", []) if state.story_package else []
@@ -330,6 +487,7 @@ def run(state: PipiState) -> PipiState:
             chosen={
                 "clips_available": 0,
                 "semantic_clips": 0,
+                "memory_recalled_clips": len(recalled_memory_clips),
                 "story_package": str(story_package_path),
                 "coverage": coverage,
                 "backfill_requests": len(backfill),
@@ -345,6 +503,7 @@ def run(state: PipiState) -> PipiState:
     max_reuse_per_video = int(cfg.get("max_reuse_per_video", 1))
     max_reuse_per_clip = int(cfg.get("max_reuse_per_clip", 1))
     max_reuse_per_visual_signature = int(cfg.get("max_reuse_per_visual_signature", 2))
+    max_reuse_per_source_scene = int(cfg.get("max_reuse_per_source_scene", 1))
 
     existing = {
         (
@@ -369,6 +528,11 @@ def run(state: PipiState) -> PipiState:
         for asset in state.material_pack.assets
         if asset.kind == "semantic_clip"
     )
+    scene_reuse: Counter[str] = Counter(
+        _source_scene_key(asset)
+        for asset in state.material_pack.assets
+        if asset.kind == "semantic_clip" and _source_scene_key(asset)
+    )
     semantic_clips: list[MaterialAsset] = []
 
     for segment in state.final_script.segments:
@@ -381,11 +545,14 @@ def run(state: PipiState) -> PipiState:
             parent = _parent_key(clip)
             clip_key = _clip_key(clip)
             visual_key = _visual_diversity_key(clip)
+            scene_key = _source_scene_key(clip)
             if clip_reuse[clip_key] >= max_reuse_per_clip:
                 continue
             if video_reuse[parent] >= max_reuse_per_video:
                 continue
             if visual_reuse[visual_key] >= max_reuse_per_visual_signature:
+                continue
+            if scene_key and scene_reuse[scene_key] >= max_reuse_per_source_scene:
                 continue
             score, matched = _score(query, clip, cfg)
             # Prefer real video for source-heavy narrative beats.
@@ -412,9 +579,12 @@ def run(state: PipiState) -> PipiState:
             existing.add(key)
             parent = _parent_key(clip)
             visual_key = _visual_diversity_key(clip)
+            scene_key = _source_scene_key(clip)
             video_reuse[parent] += 1
             clip_reuse[clip_key] += 1
             visual_reuse[visual_key] += 1
+            if scene_key:
+                scene_reuse[scene_key] += 1
             picked += 1
             if picked >= max_per_segment or len(semantic_clips) >= max_assignments:
                 break
@@ -424,7 +594,26 @@ def run(state: PipiState) -> PipiState:
     if semantic_clips:
         state.material_pack.assets.extend(semantic_clips)
 
+    material_rebind_report: dict | None = None
+    if semantic_clips or recalled_memory_clips:
+        # The screenwriter binds before final semantic video clips exist. Once
+        # SentrySearch-style curation has selected per-segment clips, close the
+        # loop by refreshing claim_lineage. Do this without rewriting narration:
+        # after hook/editor stages, text changes would desync voice/subtitle
+        # intent and can reintroduce repetitive "先看真实来源" phrasing.
+        writing_cfg = state.config.setdefault("writing", {})
+        old_rewrite = writing_cfg.get("rewrite_unbacked_segments")
+        writing_cfg["rewrite_unbacked_segments"] = False
+        try:
+            state.final_script, material_rebind_report = bind_script_to_material(state.final_script, state)
+        finally:
+            if old_rewrite is None:
+                writing_cfg.pop("rewrite_unbacked_segments", None)
+            else:
+                writing_cfg["rewrite_unbacked_segments"] = old_rewrite
+
     state.story_package = build_story_package(state)
+    refresh_segment_contracts(state, stage="material_curator")
     story_package_path = save_story_package(state)
     coverage = state.story_package.get("material_coverage", {}) if state.story_package else {}
     backfill = state.story_package.get("material_backfill_requests", []) if state.story_package else []
@@ -447,12 +636,15 @@ def run(state: PipiState) -> PipiState:
         chosen={
             "clips_available": len(clips),
             "semantic_clips": len(semantic_clips),
+            "memory_recalled_clips": len(recalled_memory_clips),
             "segments_considered": len(state.final_script.segments),
             "max_assignments": max_assignments,
             "unique_clip_keys": len({_clip_key(clip) for clip in semantic_clips}),
+            "unique_source_scenes": len({_source_scene_key(clip) for clip in semantic_clips if _source_scene_key(clip)}),
             "story_package": str(story_package_path),
             "coverage": coverage,
             "backfill_requests": len(backfill),
+            "material_rebind": material_rebind_report,
         },
         rationale="按脚本文案检索本地视频片段，并生成 story_package，把研究、稿子、素材、导演需求闭环。",
         confidence=0.8 if semantic_clips else 0.35,

@@ -66,6 +66,45 @@ def test_single_falls_back_to_edge_when_cosyvoice_unavailable(monkeypatch, tmp_p
     assert "CosyVoice" in state.errors[0]["message"]
 
 
+def test_single_falls_back_to_local_say_when_edge_unavailable(monkeypatch, tmp_path: Path):
+    state = FakeState()
+    state.config["expression"]["tts"]["engine"] = "edge"
+    state.config["expression"]["tts"]["cosyvoice"]["enabled"] = False
+    state.config["expression"]["tts"]["local_fallback"] = {"enabled": True, "command": "say"}
+    segment = Segment(order=1, purpose="hook", text="开头", intensity=0.9)
+
+    def fail_edge(*args, **kwargs):
+        raise RuntimeError("edge offline")
+
+    calls = []
+    monkeypatch.setattr(single, "_edge_synth", fail_edge)
+    monkeypatch.setattr(single.shutil, "which", lambda cmd: f"/usr/bin/{cmd}")
+    monkeypatch.setattr(single, "_macos_say_synth", lambda *args, **kwargs: calls.append(args) or 1.8)
+
+    duration = single.synth_single("开头", str(tmp_path / "voice.wav"), state, segment=segment)
+
+    assert duration == 1.8
+    assert calls
+    assert state.errors
+    assert "macOS say" in state.errors[-1]["message"]
+
+
+def test_single_can_force_local_say_engine(monkeypatch, tmp_path: Path):
+    state = FakeState()
+    state.config["expression"]["tts"]["engine"] = "local_say"
+    state.config["expression"]["tts"]["cosyvoice"]["enabled"] = False
+    state.config["expression"]["tts"]["local_fallback"] = {"enabled": True, "command": "say"}
+    segment = Segment(order=1, purpose="hook", text="开头", intensity=0.9)
+
+    monkeypatch.setattr(single.shutil, "which", lambda cmd: f"/usr/bin/{cmd}")
+    monkeypatch.setattr(single, "_edge_synth", lambda *args, **kwargs: pytest.fail("edge should not run"))
+    monkeypatch.setattr(single, "_macos_say_synth", lambda *args, **kwargs: 1.6)
+
+    duration = single.synth_single("开头", str(tmp_path / "voice.wav"), state, segment=segment)
+
+    assert duration == 1.6
+
+
 def test_no_fallback_mode_exposes_cosyvoice_failure(monkeypatch, tmp_path: Path):
     state = FakeState(no_fallback=True)
     segment = Segment(order=1, purpose="hook", text="开头", intensity=0.9)

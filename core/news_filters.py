@@ -35,6 +35,85 @@ AI_KEYWORDS = {
     "codex",
 }
 
+STRONG_AI_KEYWORDS = {
+    "openai",
+    "anthropic",
+    "claude",
+    "chatgpt",
+    "gpt",
+    "gemini",
+    "deepseek",
+    "deepmind",
+    "nvidia",
+    "mistral",
+    "llama",
+    "qwen",
+    "kimi",
+    "xai",
+    "grok",
+    "perplexity",
+    "huggingface",
+    "copilot",
+    "codex",
+    "alphafold",
+    "alphaevolve",
+    "sakana ai",
+}
+
+AI_PHRASES = {
+    "artificial intelligence",
+    "machine learning",
+    "large language model",
+    "language model",
+    "foundation model",
+    "neural network",
+    "generative ai",
+    "生成式 ai",
+    "生成式ai",
+    "人工智能",
+    "大模型",
+    "智能体",
+    "多模态",
+}
+
+GENERIC_AI_TOKENS = {
+    "ai",
+    "llm",
+    "agent",
+    "agents",
+    "model",
+    "models",
+    "neural",
+    "diffusion",
+    "multimodal",
+    "inference",
+    "transformer",
+    "rag",
+    "mcp",
+}
+
+NON_NEWS_DISTRACTORS = {
+    "aiアニメ",
+    "アニメ",
+    "anime",
+    "music",
+    "song",
+    "cover",
+    "mv",
+    "ost",
+    "diary",
+    "日記",
+    "vlog",
+    "gameplay",
+    "minecraft",
+    "trailer",
+    "episode",
+    "nirvana",
+    "涅槃",
+    "木魚",
+    "sutra",
+}
+
 OFFICIAL_DOMAINS = {
     "openai.com",
     "anthropic.com",
@@ -181,9 +260,43 @@ def is_suspicious_url(url: str | None) -> bool:
     return False
 
 
-def is_ai_related(item: SourceItem) -> bool:
+def _has_ascii_token(text: str, token: str) -> bool:
+    return bool(re.search(rf"(?<![a-z0-9]){re.escape(token.lower())}(?![a-z0-9])", text))
+
+
+def ai_relevance_score(item: SourceItem) -> float:
+    """Score whether an item is genuinely about the AI industry, not just text containing "ai"."""
     text = f"{item.title or ''} {item.summary or ''} {item.url or ''} {item.source_category or ''}".lower()
-    return any(keyword in text for keyword in AI_KEYWORDS)
+    domain = domain_for_url(item.url)
+    score = 0.0
+
+    for keyword in STRONG_AI_KEYWORDS:
+        if keyword in text:
+            score += 1.6
+    for phrase in AI_PHRASES:
+        if phrase.lower() in text:
+            score += 1.35
+    for token in GENERIC_AI_TOKENS:
+        if _has_ascii_token(text, token):
+            score += 0.55 if token not in {"ai", "llm"} else 0.85
+
+    if domain in OFFICIAL_DOMAINS or any(domain.endswith(f".{d}") for d in OFFICIAL_DOMAINS):
+        score += 0.7
+    category = (item.source_category or "").lower()
+    if any(word in category for word in ("official", "research", "paper", "company")):
+        score += 0.4
+
+    distractor_hits = sum(1 for word in NON_NEWS_DISTRACTORS if word in text)
+    if distractor_hits and not any(keyword in text for keyword in STRONG_AI_KEYWORDS):
+        score -= 1.5 + distractor_hits * 0.35
+    if re.search(r"第\s*\d+\s*話", text) and not any(keyword in text for keyword in STRONG_AI_KEYWORDS):
+        score -= 1.2
+
+    return max(0.0, round(score, 3))
+
+
+def is_ai_related(item: SourceItem) -> bool:
+    return ai_relevance_score(item) >= 1.0
 
 
 def authority_score(item: SourceItem) -> float:
@@ -228,9 +341,10 @@ def heat_score(item: SourceItem) -> float:
 
 
 def item_priority(item: SourceItem, target: date | None = None) -> float:
-    if is_suspicious_url(item.url) or not is_ai_related(item):
+    relevance = ai_relevance_score(item)
+    if is_suspicious_url(item.url) or relevance < 1.0:
         return 0.0
-    score = 0.25 + authority_score(item) * 0.38 + heat_score(item) * 0.22
+    score = 0.20 + authority_score(item) * 0.34 + heat_score(item) * 0.20 + min(relevance / 5.0, 1.0) * 0.18
     match = item_matches_target_date(item, target)
     if match is True:
         score += 0.22

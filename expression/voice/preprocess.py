@@ -1,9 +1,9 @@
-"""TTS 预处理 - 让中文 TTS 念英文/数字/特殊符号不卡
+"""TTS 预处理 - 让 TTS 念英文/数字/特殊符号不卡
 
 策略：
-1. 常见 AI 圈英文术语 → 中文音译/原义
-2. 百分数 → "百分之 X"
-3. 数字 → 中文数字（带量级）
+1. 常见 AI 圈英文术语 → 按目标语言保留或中文音译
+2. 百分数 → 中文 "百分之 X" / 英文 "X percent"
+3. 数字 → 按目标语言展开量级
 4. 标点规范化
 5. 拆开纯字母缩写（"GPT-5" → "G P T 5"）
 """
@@ -26,7 +26,7 @@ TERM_MAP = {
     "Sakana": "Sakana",
     "Cohere": "Cohere",
     "Stability AI": "Stability A I",
-    "Hugging Face": "抱抱脸",
+    "Hugging Face": "Hugging Face",
     "Nvidia": "英伟达",
     "ByteDance": "字节跳动",
     "Alibaba": "阿里巴巴",
@@ -77,6 +77,9 @@ TERM_MAP = {
     "MoE": "M o E",
     "RAG": "R A G",
     "API": "A P I",
+    "SDK": "S D K",
+    "CLI": "C L I",
+    "UI": "U I",
     "Agent": "Agent",
     "Token": "Token",
     "Tokens": "Tokens",
@@ -97,6 +100,10 @@ TERM_MAP = {
     "VSCode": "V S Code",
     "Claude Code": "Claude Code",
     "ChatGPT": "ChatGPT",
+    "Codex": "Codex",
+    "Transformers": "Transformers",
+    "transformers": "Transformers",
+    "Stainless": "Stainless",
 
     # 单位/量
     "B": "B",          # billion - 在数字后单独处理
@@ -161,6 +168,19 @@ TERM_MAP = {
     "ROI": "R O I",
 }
 
+REPO_NAME_MAP = {
+    "huggingface": "Hugging Face",
+    "openai": "OpenAI",
+    "anthropic": "Anthropic",
+    "microsoft": "Microsoft",
+    "google": "Google",
+    "alibaba": "Alibaba",
+    "ruvnet": "",
+    "transformers": "Transformers",
+    "codex": "Codex",
+    "ruflo": "Ruflo",
+}
+
 # 数字单位 → 中文
 NUM_SUFFIX = {
     "B": "十亿",
@@ -170,34 +190,80 @@ NUM_SUFFIX = {
     "T": "万亿",
 }
 
+EN_NUM_SUFFIX = {
+    "B": "billion",
+    "M": "million",
+    "K": "thousand",
+    "k": "thousand",
+    "T": "trillion",
+}
 
-def _replace_terms(text: str) -> str:
+EN_CJK_PHRASE_MAP = {
+    "亿美元": " hundred million dollars",
+    "美元": " dollars",
+    "人民币": " RMB",
+    "订单": " orders",
+    "语言": " languages",
+    "显存": " VRAM",
+    "参数": " parameters",
+    "模型": " model",
+    "工具": " tool",
+    "接口": " interface",
+    "团队": " team",
+    "把": " moves ",
+    "和": " and ",
+    "种": " ",
+}
+
+
+def _contains_cjk(text: str) -> bool:
+    return bool(re.search(r"[\u4e00-\u9fff]", str(text or "")))
+
+
+def _replace_terms(text: str, *, target_language: str | None = None) -> str:
     """替换术语 - 长 key 优先"""
+    english_mode = str(target_language or "").lower() == "en"
     keys = sorted(TERM_MAP.keys(), key=len, reverse=True)
     for k in keys:
         if not k:
             continue
+        replacement = TERM_MAP[k]
+        if english_mode and _contains_cjk(replacement):
+            replacement = k
         # ASCII 术语必须按词边界替换，避免 PRDDeepSeek 被 PR 误切。
         if re.fullmatch(r"[A-Za-z0-9 ._+&/-]+", k):
             pattern = re.compile(rf"(?<![A-Za-z0-9_-]){re.escape(k)}(?![A-Za-z0-9_-])")
-            text = pattern.sub(TERM_MAP[k], text)
+            text = pattern.sub(replacement, text)
         elif k in text:
-            text = text.replace(k, TERM_MAP[k])
+            text = text.replace(k, replacement)
     return text
 
 
-def _percent(text: str) -> str:
-    """80.9% → 百分之八十点九 (TTS 友好)"""
+def _target_is_english(target_language: str | None) -> bool:
+    return str(target_language or "").lower() == "en"
+
+
+def _percent(text: str, *, target_language: str | None = None) -> str:
+    """80.9% → 中文百分比 / English percent."""
+    english_mode = _target_is_english(target_language)
+
     def repl(m):
         num = m.group(1)
+        if english_mode:
+            return f"{num} percent"
         return f"百分之{num}"
     return re.sub(r"(\d+(?:\.\d+)?)%", repl, text)
 
 
-def _number_with_suffix(text: str) -> str:
-    """50B / 130亿 → 处理"""
+def _number_with_suffix(text: str, *, target_language: str | None = None) -> str:
+    """50B / 1.2T → 按目标语言展开。"""
+    english_mode = _target_is_english(target_language)
+
     def repl(m):
         num, sfx = m.group(1), m.group(2)
+        if english_mode:
+            unit = EN_NUM_SUFFIX.get(sfx, sfx)
+            return f"{num} {unit}"
         try:
             value = float(num)
         except ValueError:
@@ -224,8 +290,16 @@ def _spaced_letters(text: str) -> str:
     return re.sub(r"\b[A-Z]{2,5}\b", repl, text)
 
 
-def _normalize_punct(text: str) -> str:
+def _normalize_punct(text: str, *, target_language: str | None = None) -> str:
     """统一标点 - TTS 在中文标点上停顿更自然"""
+    if str(target_language or "").lower() == "en":
+        return (text
+                .replace("，", ",")
+                .replace("？", "?")
+                .replace("！", "!")
+                .replace("；", ";")
+                .replace("：", ":")
+                )
     return (text
             .replace(",", "，")
             .replace("?", "？")
@@ -235,6 +309,18 @@ def _normalize_punct(text: str) -> str:
             .replace("---", "——")
             .replace("--", "——")
             )
+
+
+def _englishize_cjk_fragments(text: str, *, target_language: str | None = None) -> str:
+    """Best-effort guard so an English voice is not fed raw Chinese glyphs."""
+    if not _target_is_english(target_language):
+        return text
+    for old, new in sorted(EN_CJK_PHRASE_MAP.items(), key=lambda item: len(item[0]), reverse=True):
+        text = text.replace(old, new)
+    # Unknown Chinese fragments are safer to omit than to feed to en-US TTS,
+    # which often skips or mangles the surrounding words.
+    text = re.sub(r"[\u4e00-\u9fff]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def _normalize_model_spacing(text: str) -> str:
@@ -248,12 +334,39 @@ def _normalize_model_spacing(text: str) -> str:
     return text
 
 
+def _humanize_repo_names(text: str) -> str:
+    """Make GitHub slugs readable before TTS speaks them.
+
+    zh-CN edge voices often read `huggingface/transformers` as a single noisy
+    token. Expanding slugs gives English words room to be pronounced.
+    """
+    def clean_part(part: str) -> str:
+        lowered = part.lower()
+        if lowered in REPO_NAME_MAP:
+            return REPO_NAME_MAP[lowered]
+        words = [w for w in re.split(r"[-_]+", part) if w]
+        if not words:
+            return part
+        return " ".join(w.upper() if len(w) <= 3 else w[:1].upper() + w[1:] for w in words)
+
+    def repl(match: re.Match[str]) -> str:
+        owner = clean_part(match.group(1))
+        repo = clean_part(match.group(2))
+        return " ".join(part for part in (owner, repo) if part).strip()
+
+    return re.sub(r"\b([A-Za-z0-9][A-Za-z0-9_-]{1,39})/([A-Za-z0-9][A-Za-z0-9_.-]{1,80})\b", repl, text)
+
+
 def _natural_breaks(text: str, purpose: str | None = None) -> str:
     """Insert light punctuation so edge-tts does not run clauses together."""
-    text = re.sub(r"^(所以|但是|但|先看|再看|记住)(?![，。！？])", r"\1，", text)
-    text = re.sub(r"(不是[^，。！？]{2,18})是", r"\1，是", text)
+    text = re.sub(r"^(所以|但是(?!前|后|这个词|两个字|字段|本身)|但(?!是)|先看|再看|记住)(?![，。！？])", r"\1，", text)
+    # "不是 X 是 Y" benefits from a light pause, but "不是 X 而是 Y"
+    # must stay intact. Otherwise TTS says the contrast as "而，是".
+    text = re.sub(r"(不是(?![^，。！？]{0,18}而是)[^，。！？]{2,18})是", r"\1，是", text)
     text = re.sub(r"(说明|意味着|真正变化在|真正的问题是|关键是|问题来了)(?![，。！？])", r"\1，", text)
-    text = re.sub(r"(?<![，。！？])\s*(但是|但|而是|所以|如果|这里|真正|关键|别只|不是)\s*", r"，\1", text)
+    text = re.sub(r"(?<![，。！？])\s*(但是(?!前|后|这个词|两个字|字段|本身)|但(?!是)|而是|所以|如果|真正|关键|别只)\s*", r"，\1", text)
+    # Do not force a comma before "不是". Phrases like "真不是" and
+    # "重点不是" need to stay glued; otherwise Edge TTS sounds like a bad edit.
     text = re.sub(r"，{2,}", "，", text).strip("，")
     if purpose in {"hook", "punchline"}:
         text = re.sub(r"！+", "！", text)
@@ -268,18 +381,73 @@ def _strip_url_etc(text: str) -> str:
     return text
 
 
-def for_tts(text: str, purpose: str | None = None) -> str:
+def for_tts(text: str, purpose: str | None = None, target_language: str | None = None) -> str:
     """主入口 - 把段落文字预处理给 TTS"""
     if not text:
         return ""
     text = _strip_url_etc(text)
+    text = _humanize_repo_names(text)
     text = _normalize_model_spacing(text)
-    text = _replace_terms(text)
-    text = _percent(text)
-    text = _number_with_suffix(text)
+    text = _replace_terms(text, target_language=target_language)
+    text = _percent(text, target_language=target_language)
+    text = _number_with_suffix(text, target_language=target_language)
     text = _spaced_letters(text)
-    text = _normalize_punct(text)
+    text = _normalize_punct(text, target_language=target_language)
+    text = _englishize_cjk_fragments(text, target_language=target_language)
     text = _natural_breaks(text, purpose=purpose)
     # 收尾：去掉多余空白
     text = re.sub(r"\s+", " ", text).strip()
+    return text
+
+
+SUBTITLE_ACRONYM_MAP = {
+    "A I": "AI",
+    "A G I": "AGI",
+    "A S I": "ASI",
+    "A P I": "API",
+    "A R R": "ARR",
+    "A W S": "AWS",
+    "C A C": "CAC",
+    "C I C D": "CI/CD",
+    "C L I": "CLI",
+    "E L O": "ELO",
+    "G C P": "GCP",
+    "G P Q A": "GPQA",
+    "G P T": "GPT",
+    "G P U": "GPU",
+    "H N": "HN",
+    "I P O": "IPO",
+    "L L M": "LLM",
+    "L T V": "LTV",
+    "M M L U": "MMLU",
+    "M o E": "MoE",
+    "M o U": "MoU",
+    "P R": "PR",
+    "R A G": "RAG",
+    "R L A I F": "RLAIF",
+    "R L H F": "RLHF",
+    "R O I": "ROI",
+    "S D K": "SDK",
+    "S W E": "SWE",
+    "T A M": "TAM",
+    "T P S": "TPS",
+    "U I": "UI",
+    "V S Code": "VS Code",
+}
+
+
+def for_subtitle(tts_text: str) -> str:
+    """Build subtitles from the actual TTS text, but keep acronyms readable.
+
+    PIPI's subtitles should follow the voice track, not the pre-TTS draft. This
+    function is intentionally conservative: it only reverses spelled acronyms
+    like "G P T" back to "GPT" and normalizes whitespace, leaving localized
+    brand/readout choices intact so the audience sees what they hear.
+    """
+    text = str(tts_text or "")
+    for spoken, display in sorted(SUBTITLE_ACRONYM_MAP.items(), key=lambda item: len(item[0]), reverse=True):
+        text = re.sub(rf"(?<![A-Za-z0-9]){re.escape(spoken)}(?![A-Za-z0-9])", display, text)
+    text = re.sub(r"\s+", " ", text).strip()
+    text = re.sub(r"([\u4e00-\u9fff])\s+([\u4e00-\u9fff])", r"\1\2", text)
+    text = re.sub(r"([\u4e00-\u9fff])\s+([，。！？、：；])", r"\1\2", text)
     return text

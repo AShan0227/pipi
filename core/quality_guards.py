@@ -13,6 +13,7 @@ from collections import Counter
 from typing import Iterable
 from urllib.parse import urlparse
 
+from core.english_spacing import ENGLISH_SPACING_HINTS, repair_english_spacing
 from core.state import (
     CommentPrediction,
     HookEdit,
@@ -41,6 +42,7 @@ VALID_VISUAL_ENGINES = {
     "screenshot",
     "animation",
     "html_anim",
+    "blank",
 }
 
 
@@ -195,10 +197,15 @@ _WEAK_HOOK_FRAGMENTS = {
     "重点不是",
     "信息补充",
     "最后记住",
+    "先看真实来源",
+    "先看一个真实来源",
     "表面看那天是",
     "表面看是",
     "今天看一个信号",
     "今天有个反常信号",
+    "三条AI新闻一个信号",
+    "今天AI真正变的是落地",
+    "今天AI不是在凑热闹",
 }
 
 
@@ -217,9 +224,10 @@ def _remove_daily_digest_prefix(text: str) -> str:
 
 def _is_weak_hook_fragment(text: str) -> bool:
     compact = _remove_daily_digest_prefix(text).strip(" ，。！？!?:：")
+    normalized = re.sub(r"[\s，。！？!?;；:：、]+", "", compact)
     if not compact:
         return True
-    if compact in _WEAK_HOOK_FRAGMENTS:
+    if compact in _WEAK_HOOK_FRAGMENTS or normalized in _WEAK_HOOK_FRAGMENTS:
         return True
     if compact.endswith(("不是", "而是", "真正是", "重点是")):
         return True
@@ -228,11 +236,59 @@ def _is_weak_hook_fragment(text: str) -> bool:
     return False
 
 
+def _first_stake_number(text: str) -> str:
+    match = re.search(
+        r"(?:[$￥]\s*)?\d+(?:\.\d+)?\s*(?:亿美元|亿美金|万美元|万美金|美元|美金|亿|万|%|％|倍|x|X|M|B|m|b)",
+        text,
+    )
+    return re.sub(r"\s+", "", match.group(0)) if match else ""
+
+
+def _hook_within(text: str, *, max_chars: int) -> str | None:
+    candidate = text.strip(" ，。！？!?:：")
+    if not candidate:
+        return None
+    candidate = candidate if candidate.endswith(("！", "？", "!", "?")) else f"{candidate}！"
+    return candidate if len(candidate.strip("！!?？。 ")) <= max_chars + 2 else None
+
+
 def _strong_hook_from_signal(text: str, *, max_chars: int = 18) -> str | None:
     compact = _remove_daily_digest_prefix(text)
     lower = compact.lower()
     if not compact or _is_weak_hook_fragment(compact):
-        return "别只看热闹！"
+        return "别被标题骗了！"
+
+    stake_number = _first_stake_number(compact)
+    sdk_story = (
+        "sdk" in lower
+        or "开发者入口" in compact
+        or "开发者工具" in compact
+        or "stainless" in lower
+        or "api入口" in lower
+    )
+    if sdk_story:
+        if stake_number:
+            return _hook_within(f"{stake_number}抢SDK入口", max_chars=max_chars) or "别看模型，抢SDK入口！"
+        if "开发者入口" in compact or "开发者工具" in compact:
+            return "AI开始抢开发者入口！"
+        return "别看模型，抢SDK入口！"
+
+    if ("客户" in compact or "customer" in lower or "企业" in compact) and (
+        "openai" in lower or "anthropic" in lower or "claude" in lower
+    ):
+        if "openai" in lower and ("anthropic" in lower or "claude" in lower):
+            return "OpenAI客户被抢了？"
+        return "企业客户开始换队了？"
+
+    if ("营收" in compact or "收入" in compact or "财报" in compact or "arr" in lower) and (
+        "AI" in compact or "ai" in lower
+    ):
+        return "AI收入进财报了！"
+
+    if ("热榜" in compact or "仓库" in compact or "github" in lower or "stars" in lower) and (
+        "入口" in compact or "codex" in lower or "transformers" in lower
+    ):
+        return "别看热榜，看入口！"
 
     if ("一边" in compact and ("增长" in compact or "暴涨" in compact or "10x" in lower or "10倍" in compact)
             and ("裁员" in compact or "承压" in compact or "痛苦" in compact)):
@@ -264,6 +320,7 @@ def _strong_hook_from_signal(text: str, *, max_chars: int = 18) -> str | None:
 
 def shorten_hook_text(text: str, *, max_chars: int = 18) -> str:
     """Make a 3-second hook short enough to actually land."""
+    original = str(text or "")
     cleaned = _strip_speaker_markup(text or "").strip()
     cleaned = cleaned.replace("昨天AI圈最重要的信号", "昨天AI最重要信号")
     cleaned = cleaned.replace("今天这条AI新闻", "这条AI新闻")
@@ -273,12 +330,25 @@ def shorten_hook_text(text: str, *, max_chars: int = 18) -> str:
     if not cleaned:
         return "这事不对劲！"
 
+    lower = cleaned.lower()
+    has_cjk = bool(re.search(r"[\u4e00-\u9fff]", cleaned))
+    if not has_cjk and re.search(r"[a-z]", lower):
+        raw_clauses = [c.strip() for c in re.split(r"[,，.;；:：!?！？]+", original) if c.strip()]
+        clause = raw_clauses[0] if raw_clauses else original
+        words = re.findall(r"[A-Za-z0-9][A-Za-z0-9+._-]*", clause)
+        if len(words) < 3:
+            words = re.findall(r"[A-Za-z0-9][A-Za-z0-9+._-]*", original)
+        if words:
+            chosen = words[:6]
+            while len(chosen) > 3 and chosen[-1].lower() in {"a", "an", "the", "at", "of", "for", "to", "in", "on", "with", "and", "or"}:
+                chosen = chosen[:-1]
+            candidate = " ".join(chosen).strip()
+            return candidate if candidate.endswith(("!", "?")) else f"{candidate}!"
+
     signal_hook = _strong_hook_from_signal(cleaned, max_chars=max_chars)
     if signal_hook and len(signal_hook.strip("！!?？。 ")) <= max_chars + 2:
         return signal_hook
 
-    lower = cleaned.lower()
-    has_cjk = bool(re.search(r"[\u4e00-\u9fff]", cleaned))
     if not has_cjk and re.search(r"[a-z]", lower):
         if any(k in lower for k in ("account", "domain", "deploy", "cloudflare")):
             return "AI开始自己办事了！"
@@ -336,19 +406,138 @@ def _trim_to_chars(text: str, max_chars: int) -> str:
         cut_at = max(cut_at, head.rfind(mark))
     if cut_at >= int(max_chars * 0.55):
         head = head[: cut_at + 1]
+    else:
+        safe_at = max(
+            head.rfind(" "),
+            head.rfind("、"),
+            head.rfind("，"),
+            head.rfind("；"),
+            head.rfind("："),
+        )
+        if safe_at >= int(max_chars * 0.65):
+            head = head[:safe_at]
+        else:
+            # Avoid cutting inside product/source names such as Anthropic,
+            # Compute War, DeepSeek V4. A slightly longer sentence is better
+            # than speaking a broken token on screen.
+            ascii_tail = re.search(r"[A-Za-z][A-Za-z0-9.+-]{2,}$", head)
+            if ascii_tail and ascii_tail.start() >= int(max_chars * 0.55):
+                head = head[:ascii_tail.start()].rstrip(" ，、；：: ")
     if head and not head.endswith(("。", "！", "？", "!", "?")):
         head += "。"
     return head
 
 
+RUN_TOGETHER_ENGLISH_HINTS = ENGLISH_SPACING_HINTS
+
+TRUNCATED_TAIL_REPAIRS = {
+    "关键背": "关键背景",
+    "钱、人、算力、企": "钱、人、算力、企业客户",
+    "谁聪": "谁聪明",
+    "Claude好": "Claude好不好用",
+    "搅动牌": "搅动牌桌",
+    "Anthr": "Anthropic",
+    "Comput": "Compute War",
+    "ComputeWa": "Compute War",
+    "scheduledbatchj": "scheduled batch job",
+}
+
+
+def _repair_run_together_english_public(text: str) -> str:
+    return repair_english_spacing(text)
+
+
+def _normalize_public_copy_spaces(text: str) -> str:
+    text = re.sub(r"\s+", " ", text)
+    text = re.sub(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])", "", text)
+    text = re.sub(r"\s+([，。！？、：；,.!?;:])", r"\1", text)
+    text = re.sub(r"([，。！？、：；])\s+", r"\1", text)
+    text = re.sub(r"([（(《【])\s+", r"\1", text)
+    text = re.sub(r"\s+([）)》】])", r"\1", text)
+    return text.strip()
+
+
+def repair_truncated_script_text(text: str) -> str:
+    """Repair common half-token copy before it reaches TTS/subtitles."""
+    cleaned = str(text or "")
+    for old, new in TRUNCATED_TAIL_REPAIRS.items():
+        cleaned = re.sub(rf"{re.escape(old)}(?=$|[，。！？、：；,.!?;:\s])", new, cleaned)
+    cleaned = _repair_run_together_english_public(cleaned)
+    cleaned = re.sub(r"(?<![A-Za-z])(GPT)(\d)", r"\1 \2", cleaned)
+    cleaned = re.sub(r"(?<![A-Za-z])(DeepSeek)(V?\d)", r"\1 \2", cleaned)
+    cleaned = re.sub(r"(?<![A-Za-z])(Claude)(Opus|Sonnet|Haiku)(?=\d|\b)", r"\1 \2", cleaned)
+    cleaned = re.sub(r"(?<![A-Za-z])(Claude\s+(?:Opus|Sonnet|Haiku))(\d)", r"\1 \2", cleaned)
+    cleaned = _normalize_public_copy_spaces(cleaned)
+
+    # If a segment still ends with an unknown ASCII prefix, drop only that
+    # prefix instead of letting "Anthr" or "Comput" be read aloud.
+    ascii_tail = re.search(r"([A-Za-z][A-Za-z0-9.+-]{2,})$", cleaned)
+    if ascii_tail:
+        tail = ascii_tail.group(1)
+        known_complete = {
+            "AI", "GPT", "V4", "Claude", "DeepSeek", "Anthropic", "OpenAI",
+            "Meta", "Agent", "VentureBeat", "INSANE", "Phone", "Code",
+            "War", "Compute", "Arrives", "Drops", "rollback",
+            "question", "monitoring", "model", "Labs", "care", "because",
+            "agents", "answer", "click", "code", "plan", "version",
+            "scheming", "aligned", "surface", "failure", "mode", "specific",
+            "one", "means", "missing",
+        }
+        if tail not in known_complete and any(h.lower().startswith(tail.lower()) for h in RUN_TOGETHER_ENGLISH_HINTS):
+            cleaned = cleaned[:ascii_tail.start()].rstrip(" ，、；：: ")
+    return cleaned
+
+
+def looks_truncated_script_text(text: str) -> bool:
+    cleaned = _normalize_public_copy_spaces(str(text or "")).strip(" ，。！？!?:：;；、")
+    if not cleaned:
+        return False
+    if any(cleaned.endswith(tail) for tail in TRUNCATED_TAIL_REPAIRS):
+        return True
+    ascii_tail = re.search(r"([A-Za-z][A-Za-z0-9.+-]{2,})$", cleaned)
+    if ascii_tail:
+        tail = ascii_tail.group(1)
+        if any(h.lower().startswith(tail.lower()) and h.lower() != tail.lower() for h in RUN_TOGETHER_ENGLISH_HINTS):
+            return True
+    return False
+
+
 def clean_script_text(text: str) -> str:
     """Clean punctuation artifacts created by LLM edits or length fitting."""
     cleaned = sanitize_public_text(text)
+    english_only = bool(re.search(r"[A-Za-z]", cleaned)) and not bool(re.search(r"[\u4e00-\u9fff]", cleaned))
     for bad in ("反正某个版本", "——等等，我记得是GPT-5.1？", "等等，我记得是GPT-5.1？"):
         cleaned = cleaned.replace(bad, "")
+    if english_only:
+        cleaned = (
+            cleaned.replace("，", ",")
+            .replace("。", ".")
+            .replace("？", "?")
+            .replace("！", "!")
+            .replace("；", ";")
+            .replace("：", ":")
+        )
+    else:
+        cleaned = (
+            cleaned.replace(",", "，")
+            .replace("?", "？")
+            .replace("!", "！")
+            .replace(";", "；")
+            .replace(":", "：")
+        )
     cleaned = re.sub(r"[，,]\s*([。！？!?])", r"\1", cleaned)
     cleaned = re.sub(r"([。！？!?]){2,}", r"\1", cleaned)
-    cleaned = re.sub(r"\s+", "", cleaned).strip(" ，。；;")
+    cleaned = repair_truncated_script_text(cleaned)
+    if english_only:
+        cleaned = (
+            cleaned.replace("，", ",")
+            .replace("。", ".")
+            .replace("？", "?")
+            .replace("！", "!")
+            .replace("；", ";")
+            .replace("：", ":")
+        )
+    cleaned = _normalize_public_copy_spaces(cleaned).strip(" ，。；;")
     if not cleaned:
         return cleaned
     for fragment in ("但财报上", "模型再牛", "模型再强", "记住一句话：模型再强"):

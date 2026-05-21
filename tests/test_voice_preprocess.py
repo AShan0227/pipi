@@ -1,6 +1,10 @@
 from core.state import Segment
-from expression.voice.preprocess import for_tts
+from expression.voice.preprocess import TERM_MAP, for_subtitle, for_tts
 from expression.voice.single import _delivery_settings
+
+
+def _contains_cjk(text: str) -> bool:
+    return any("\u4e00" <= ch <= "\u9fff" for ch in text)
 
 
 def test_for_tts_adds_spacing_and_natural_breaks_for_mixed_model_names():
@@ -18,6 +22,47 @@ def test_for_tts_adds_breaks_before_turning_point_words():
     assert "，所以" in text
 
 
+def test_for_tts_does_not_split_true_not_phrase():
+    text = for_tts("因为企业用 AI，真不是买一个聊天框。重点不是又多了一个模型", purpose="main_info")
+
+    assert "真，不是" not in text
+    assert "真不是买一个聊天框" in text
+    assert "重点，不是" not in text
+    assert "重点不是又多了一个模型" in text
+
+
+def test_for_tts_keeps_er_shi_contrast_and_literal_danshi_phrases():
+    text = for_tts(
+        "这次不是简单更新而是把真实素材放到时间线上。你把停顿放到但是前面，会比放到但是后面自然。",
+        purpose="evidence",
+    )
+
+    assert "而，是" not in text
+    assert "不是简单更新，而是" in text
+    assert "放到，但是前面" not in text
+    assert "放到但是前面" in text
+    assert "放到，但是后面" not in text
+    assert "放到但是后面" in text
+
+
+def test_for_tts_does_not_pause_literal_danshi_or_zai_zheli():
+    text = for_tts("但是这个词在这里是字段名不是转折词", purpose="evidence")
+
+    assert "但是，这个词" not in text
+    assert "在，这里" not in text
+    assert "但是这个词" in text
+    assert "在这里" in text
+
+
+def test_for_subtitle_follows_tts_contract_but_restores_acronyms():
+    text = for_subtitle("5 月 19 号这波 A I 新闻，G P T 5.5 和 S D K 都在变")
+
+    assert "AI 新闻" in text
+    assert "GPT 5.5" in text
+    assert "SDK" in text
+    assert "A I" not in text
+
+
 def test_for_tts_handles_handles_suffixes_and_boundaries():
     text = for_tts("@openai 50B 参数、1.2T tokens、PRDDeepSeek --- 80.9% #AI", purpose="evidence")
 
@@ -29,6 +74,66 @@ def test_for_tts_handles_handles_suffixes_and_boundaries():
     assert "P RD" not in text
     assert "——" in text
     assert "百分之80.9" in text
+
+
+def test_for_tts_humanizes_repo_slugs_and_spells_sdk():
+    text = for_tts("huggingface/transformers 和 openai/codex 都在抢 SDK 入口", purpose="evidence")
+
+    assert "Hugging Face Transformers" in text
+    assert "OpenAI Codex" in text
+    assert "S D K" in text
+    assert "/" not in text
+
+
+def test_for_tts_preserves_english_brand_names_for_english_voice():
+    text = for_tts(
+        "Google DeepMind and Microsoft test LLM safety",
+        purpose="evidence",
+        target_language="en",
+    )
+
+    assert "Google DeepMind" in text
+    assert "Microsoft" in text
+    assert "谷歌" not in text
+    assert "微软" not in text
+    assert "大模型" not in text
+
+
+def test_for_tts_english_mode_never_localizes_term_map_to_cjk():
+    localized_terms = [key for key, value in TERM_MAP.items() if _contains_cjk(value)]
+
+    assert localized_terms
+    for term in localized_terms:
+        text = for_tts(f"{term} launches a test", purpose="evidence", target_language="en")
+        assert not _contains_cjk(text), term
+
+
+def test_for_tts_english_mode_reads_numeric_units_in_english():
+    text = for_tts(
+        "Google reports 50B tokens, 1.2T parameters, 8M users, 4K samples, and 80.9% accuracy",
+        purpose="evidence",
+        target_language="en",
+    )
+
+    assert not _contains_cjk(text)
+    assert "50 billion" in text
+    assert "1.2 trillion" in text
+    assert "8 million" in text
+    assert "4 thousand" in text
+    assert "80.9 percent" in text
+
+
+def test_for_tts_english_mode_drops_or_translates_raw_cjk_fragments():
+    text = for_tts(
+        "Google DeepMind把Gemini 3 reports 2.4亿美元订单 while API SDK teams ship GPT-5 updates",
+        purpose="evidence",
+        target_language="en",
+    )
+
+    assert not _contains_cjk(text)
+    assert "Google DeepMind" in text
+    assert "Gemini 3" in text
+    assert "dollars" in text
 
 
 def test_delivery_settings_adjusts_hook_rate_and_pitch():

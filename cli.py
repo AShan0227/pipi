@@ -21,6 +21,7 @@ from rich.console import Console
 from rich.table import Table
 
 from core.env import load_env
+from core.pipeline_profile import available_profiles, profile_summary
 from core.studio import Studio
 from telemetry import configure as configure_log
 from telemetry.cost_tracker import summarize_costs
@@ -36,14 +37,27 @@ def _configure_run_timeouts(*, quick: bool, llm_timeout: int | None) -> dict[str
     if llm_timeout is not None:
         timeout = max(3, int(llm_timeout))
         profile = "custom"
+        codex_timeout = max(
+            timeout,
+            int(os.getenv("PIPI_MIN_CODEX_CLI_TIMEOUT_SECONDS", "180")),
+        )
     elif quick:
         timeout = int(os.getenv("PIPI_QUICK_LLM_TIMEOUT_SECONDS", "8"))
         profile = "quick"
+        codex_timeout = int(os.getenv("PIPI_QUICK_CODEX_CLI_TIMEOUT_SECONDS", str(timeout)))
+        codex_reasoning = os.getenv("PIPI_QUICK_CODEX_REASONING_EFFORT", "none")
     else:
         timeout = int(os.getenv("PIPI_FORMAL_LLM_TIMEOUT_SECONDS", "60"))
         profile = "formal"
+        codex_timeout = int(os.getenv("PIPI_FORMAL_CODEX_CLI_TIMEOUT_SECONDS", "300"))
+        codex_reasoning = os.getenv("PIPI_FORMAL_CODEX_REASONING_EFFORT", "medium")
+    if llm_timeout is not None:
+        codex_reasoning = os.getenv("PIPI_CUSTOM_CODEX_REASONING_EFFORT", "medium")
 
     os.environ["PIPI_OPENAI_TIMEOUT_SECONDS"] = str(timeout)
+    os.environ["PIPI_CODEX_CLI_TIMEOUT_SECONDS"] = str(codex_timeout)
+    os.environ.setdefault("PIPI_CODEX_REASONING_EFFORT", codex_reasoning)
+    os.environ.setdefault("PIPI_LLM_ROUTE_COOLDOWN_SECONDS", "600")
     os.environ.setdefault("PIPI_OPENAI_MAX_ATTEMPTS", "1")
     if quick:
         os.environ["PIPI_AUDIENCE_TIMEOUT_SECONDS"] = os.getenv("PIPI_QUICK_AUDIENCE_TIMEOUT_SECONDS", "20")
@@ -52,6 +66,8 @@ def _configure_run_timeouts(*, quick: bool, llm_timeout: int | None) -> dict[str
     return {
         "profile": profile,
         "llm_timeout": os.environ["PIPI_OPENAI_TIMEOUT_SECONDS"],
+        "codex_cli_timeout": os.environ["PIPI_CODEX_CLI_TIMEOUT_SECONDS"],
+        "codex_reasoning": os.environ["PIPI_CODEX_REASONING_EFFORT"],
         "audience_timeout": os.environ["PIPI_AUDIENCE_TIMEOUT_SECONDS"],
     }
 
@@ -61,16 +77,20 @@ def run_cmd(
     brief: str = typer.Option(None, "--brief", "-b", help="今日 brief"),
     aspect: str = typer.Option(None, "--aspect", "-a", help="portrait | landscape"),
     length: int = typer.Option(None, "--length", "-l", help="目标时长 (秒)"),
+    language: str = typer.Option("auto", "--language", help="口播/字幕语言: auto | zh | en | mixed"),
     duo: bool = typer.Option(False, "--duo", help="双人对话模式"),
     publish: bool = typer.Option(False, "--publish", help="自动发布到平台"),
     quick: bool = typer.Option(False, "--quick", help="快速压测模式：LLM 短超时，优先跑完整链路"),
     llm_timeout: int = typer.Option(None, "--llm-timeout", help="覆盖 LLM 超时秒数；正式跑片建议 45-60"),
     no_fallback_mode: bool = typer.Option(False, "--no-fallback-mode", help="正式排错模式：禁用 LLM/配音/视觉保底兜底"),
+    profile: str = typer.Option(None, "--profile", help="运行档位: production | refine | experimental | custom"),
 ):
     """跑一次完整 pipeline 出一条视频"""
     configure_log()
     timeout_profile = _configure_run_timeouts(quick=quick, llm_timeout=llm_timeout)
     studio = Studio()
+    if profile:
+        studio.set_profile(profile)
 
     if publish:
         studio.studio_cfg["publishing"]["auto_publish"] = True
@@ -82,16 +102,27 @@ def run_cmd(
         user_brief=brief,
         aspect=aspect,
         length=length,
+        content_language=language,
         dialogue_mode="duo" if duo else None,
     )
     console.print(f"[cyan]🎬 启动 run: {state.run_id}[/cyan]")
     console.print(f"   brief: {state.user_brief or '(自治)'}")
     console.print(f"   format: {state.target_aspect} / {state.target_length_seconds}s")
+    console.print(f"   language: {state.content_language}")
     console.print(f"   mode: {state.dialogue_mode}")
     console.print(
         f"   llm: {timeout_profile['profile']} / "
         f"timeout={timeout_profile['llm_timeout']}s / "
+        f"codex={timeout_profile['codex_cli_timeout']}s / "
+        f"codex_reasoning={timeout_profile['codex_reasoning']} / "
         f"audience={timeout_profile['audience_timeout']}s"
+    )
+    summary = profile_summary(studio.studio_cfg)
+    console.print(
+        f"   pipeline: {summary['profile']} / "
+        f"clip={'on' if summary['clip_embedding_enabled'] else 'off'} / "
+        f"chroma={'on' if summary['chroma_enabled'] else 'off'} / "
+        f"motion={summary['motion_provider'] or 'default'}"
     )
 
     result = studio.run(state)
@@ -226,6 +257,20 @@ def doctor(
 
     proxy = os.getenv("HTTPS_PROXY") or os.getenv("HTTP_PROXY") or os.getenv("ALL_PROXY")
     table.add_row("proxy", ok(proxy) if proxy else warn("未设置，若本机需代理请导出 HTTP_PROXY/HTTPS_PROXY"))
+
+    try:
+        studio = Studio()
+        summary = profile_summary(studio.studio_cfg)
+        table.add_row(
+            "pipeline profile",
+            ok(
+                f"{summary['profile']} / clip={'on' if summary['clip_embedding_enabled'] else 'off'} / "
+                f"chroma={'on' if summary['chroma_enabled'] else 'off'} / motion={summary['motion_provider']}"
+            ),
+        )
+        table.add_row("available profiles", ok(", ".join(available_profiles() + ["custom"])))
+    except Exception as e:
+        table.add_row("pipeline profile", fail(str(e)[:180]))
 
     try:
         from apis.llm import describe_llm_routes
@@ -367,6 +412,48 @@ def kb(
             console.print(f"    {r.get('url', '')}")
     else:
         console.print(f"未知 kb 命令: {cmd}")
+
+
+@app.command(name="product-kb")
+def product_kb(
+    ledger: str = typer.Option(
+        "docs/research/pipi-inspiration-ledger-2026-05-12.jsonl",
+        "--ledger",
+        help="PIPI inspiration ledger JSONL",
+    ),
+    out_dir: str = typer.Option(
+        "data/product_knowledge",
+        "--out-dir",
+        help="输出 ProductAction/ProductExperiment 的目录",
+    ),
+    top: int = typer.Option(12, "--top", help="显示前 N 个 P0 action"),
+):
+    """把研究型知识库导入成可执行的 ProductAction / ProductExperiment。"""
+    from core.product_knowledge import import_product_knowledge
+
+    paths = import_product_knowledge(ledger, out_dir)
+    console.print("[green]✓[/] Product knowledge imported")
+    for name, path in paths.items():
+        console.print(f"  {name}: {path}")
+
+    action_path = paths["actions"]
+    table = Table(title="P0 Now")
+    table.add_column("Action")
+    table.add_column("Track")
+    table.add_column("Metric")
+    shown = 0
+    for line in Path(action_path).read_text(encoding="utf-8").splitlines():
+        if shown >= top:
+            break
+        payload = json.loads(line)
+        if payload.get("priority") == "P0" and payload.get("status") == "now":
+            table.add_row(
+                payload.get("title", "")[:70],
+                payload.get("product_track", ""),
+                payload.get("metric", "")[:70],
+            )
+            shown += 1
+    console.print(table)
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from core.news_filters import ai_relevance_score, item_priority, parse_target_date
 from core.quality_guards import shorten_hook_text
 from core.state import PipiState
 
@@ -52,13 +53,17 @@ def _item_score(item, state: PipiState) -> dict[str, Any]:
             heat += min(float(metrics.get(key, 0)) / 500.0, 0.25)
         except Exception:
             pass
-    total = min(0.95, 0.25 + relevance * 0.08 + brief_bonus * 0.12 + heat)
+    source_priority = item_priority(item, parse_target_date(state.user_brief))
+    if source_priority <= 0:
+        total = 0.0
+    else:
+        total = min(0.95, 0.20 + relevance * 0.07 + brief_bonus * 0.10 + heat + source_priority * 0.45)
     category = "model_release" if any(k in text for k in ("model", "gpt", "claude", "gemini")) else "industry_news"
     return {
         "item_id": item.item_id,
         "angle": "这条新闻背后真正值得讲的，是它如何影响普通用户、开发者和企业决策。",
         "category": category,
-        "why_now": "它出现在最新信息流里，并且和 AI 产品、模型或商业化直接相关。",
+            "why_now": f"它出现在最新信息流里，并且和 AI 产品、模型或商业化直接相关。ai_relevance={ai_relevance_score(item)}",
         "score": {
             "novelty": round(min(0.9, 0.45 + relevance * 0.08), 2),
             "impact": round(min(0.9, 0.45 + relevance * 0.07 + heat), 2),
@@ -187,7 +192,8 @@ def fallback_json(agent: str, state: PipiState | None, error: Exception) -> Any 
         }
 
     if base_agent == "trend":
-        return [_item_score(item, state) for item in state.raw_items]
+        scored = [_item_score(item, state) for item in state.raw_items]
+        return [row for row in scored if row.get("score", {}).get("total", 0) > 0]
 
     if base_agent == "researcher":
         topic = state.selected_topic
