@@ -7,7 +7,7 @@ function asText(value: unknown, fallback = '') {
 }
 
 function sourceKind(path: string) {
-  if (/\.(png|jpe?g|webp|bmp|gif)$/i.test(path)) return 'image';
+  if (/\.(png|jpe?g|webp|bmp|gif|svg)$/i.test(path)) return 'image';
   if (/\.(mp4|mov|webm|m4v)$/i.test(path)) return 'video';
   return '';
 }
@@ -60,21 +60,27 @@ function ny(layer: any, height: number) {
 
 function IconCard({layer, width, height, index}: any) {
   const text = layerText(layer, `AI${index + 1}`);
+  const imagePath = asText(layer?.path);
+  const hasImage = sourceKind(imagePath) === 'image';
   const s = Number(layer?.scale ?? 1);
   const card = Math.min(230, width * 0.18) * s;
   return (
     <Layout x={nx(layer, width)} y={ny(layer, height)} width={card} height={card + 44} layout={false} zIndex={Number(layer?.z ?? 1)}>
       <Rect y={-18} width={card} height={card} radius={34} fill={'#FFFFFF'} shadowColor={'#76F4E6'} shadowBlur={22} />
-      <Txt
-        y={-24}
-        width={card * 0.76}
-        text={initialText(text)}
-        fill={'#2F5BFF'}
-        fontFamily={'Arial, PingFang SC, Microsoft YaHei, sans-serif'}
-        fontSize={Math.min(86, card * 0.40)}
-        fontWeight={900}
-        textAlign={'center'}
-      />
+      {hasImage ? (
+        <Img y={-18} src={imagePath} width={card * 0.78} height={card * 0.78} radius={26} smoothing={true} />
+      ) : (
+        <Txt
+          y={-24}
+          width={card * 0.76}
+          text={initialText(text)}
+          fill={'#2F5BFF'}
+          fontFamily={'Arial, PingFang SC, Microsoft YaHei, sans-serif'}
+          fontSize={Math.min(86, card * 0.40)}
+          fontWeight={900}
+          textAlign={'center'}
+        />
+      )}
       <Txt
         y={card * 0.52}
         width={card * 1.35}

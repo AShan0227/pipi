@@ -77,6 +77,65 @@ def test_scorecard_does_not_count_visual_fallback_as_real_material():
     assert card["metrics"]["real_material_ratio"] == 0.0
 
 
+def test_scorecard_reports_frontier_motion_and_brand_asset_gates(tmp_path):
+    icon = tmp_path / "openai.svg"
+    icon.write_text("<svg xmlns='http://www.w3.org/2000/svg'/>", encoding="utf-8")
+    state = PipiState(
+        config={
+            "output": {"default_resolution": {"portrait": [1080, 1920]}},
+            "quality_gates": {
+                "frontier_editorial": {
+                    "enabled": True,
+                    "min_real_material_ratio": 0.0,
+                    "min_motion_spec_ratio": 1.0,
+                    "min_brand_asset_path_ratio": 1.0,
+                    "require_claim_lineage": False,
+                }
+            },
+        },
+        target_aspect="portrait",
+    )
+    state.storyboard = Storyboard(
+        script_id="s",
+        resolution=(1080, 1920),
+        shots=[
+            Shot(
+                segment_id="a",
+                order=1,
+                duration=2.0,
+                visual_engine="screenshot",
+                motion_spec={
+                    "visual_spec": "pipi.motion.v1",
+                    "asset_layers": [
+                        {"type": "brand_icon", "asset_id": "brand_openai_label", "path": str(icon), "text": "OpenAI"}
+                    ],
+                },
+            ),
+            Shot(
+                segment_id="b",
+                order=2,
+                duration=2.0,
+                visual_engine="broll",
+                visual_prompt='{"kind":"open_video","local_path":"/tmp/source.mp4"}',
+                motion_spec={
+                    "visual_spec": "pipi.motion.v1",
+                    "asset_layers": [
+                        {"type": "brand_icon", "asset_id": "brand_missing", "text": "Missing"}
+                    ],
+                },
+            ),
+        ],
+    )
+
+    card = score_state(state)
+
+    assert card["metrics"]["motion_spec_ratio"] == 1.0
+    assert card["metrics"]["brand_asset_layer_count"] == 2
+    assert card["metrics"]["brand_asset_layer_bound_count"] == 1
+    assert card["metrics"]["brand_asset_path_ratio"] == 0.5
+    assert any("品牌/图标上层图层缺本地可发布资产" in issue for issue in card["issues"])
+
+
 def test_scorecard_flags_repeated_broll_parent_sources():
     state = PipiState(
         config={"output": {"default_resolution": {"portrait": [1080, 1920]}}},

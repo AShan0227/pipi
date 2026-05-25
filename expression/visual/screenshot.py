@@ -468,21 +468,19 @@ def _render_source_card(shot: Shot, out_path: str, state: PipiState, url: str | 
 
 
 def _render_no_text_source_fallback(shot: Shot, out_path: str, state: PipiState, url: str | None = None) -> str:
-    """Fallback for unavailable sources without creating text-only image cards."""
-    from expression.visual import image_motion
+    """Fallback for unavailable sources without creating fake visual cards."""
+    from expression.visual import blank
 
-    parsed = urlparse(url or "")
-    domain = parsed.netloc.replace("www.", "")
-    topic = f"AI news source context from {domain}" if domain else "AI news source verification context"
-    shot.visual_prompt = (
-        f"{topic}, abstract source verification scene, browser window shapes and evidence board, "
-        "stable documentary technology visual, no readable text, no watermark, local no-text template"
-    )
     shot.caption_overlay = ""
-    result = image_motion.render(shot, out_path, state)
-    if not shot.asset_status.startswith("ready"):
-        shot.asset_status = "ready_fallback_image_motion"
-    return result
+    shot.asset_status = "ready_no_material_blank"
+    state.add_decision(
+        agent="visual.screenshot",
+        decision_type="screenshot_missing_blank",
+        chosen={"shot_id": shot.shot_id, "url": url or ""},
+        rationale="网页截图失败时不再生成抽象来源卡片，只留黑场并让素材缺口暴露。",
+        confidence=0.9,
+    )
+    return blank.render(shot, out_path, state)
 
 
 def _render_live_screenshot_card(

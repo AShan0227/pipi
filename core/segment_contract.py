@@ -130,6 +130,7 @@ def _shot_contract(shot: Shot, asset_lookup: dict[str, dict[str, Any]]) -> dict[
         default=source_audio_policy_for_role(material_role),
     )
     action_unit_id = str(payload.get("action_unit_id") or "")
+    script_action_unit_id = str(getattr(shot, "action_unit_id", "") or payload.get("script_action_unit_id") or "")
     action_unit = None
     for material_id in material_ids:
         material = asset_lookup.get(material_id)
@@ -154,6 +155,7 @@ def _shot_contract(shot: Shot, asset_lookup: dict[str, dict[str, Any]]) -> dict[
         "material_role": material_role,
         "source_audio_policy": audio_policy,
         "action_unit_id": action_unit_id,
+        "script_action_unit_id": script_action_unit_id,
         "action_unit": action_unit,
         "material_ids": material_ids,
         "materials": [asset_lookup[mid] for mid in material_ids if mid in asset_lookup],
@@ -174,6 +176,11 @@ def _segment_contract(
     lineage = segment.claim_lineage
     need = needs.get(segment.seg_id, {})
     segment_shots = shots.get(segment.seg_id, [])
+    script_action_units = [
+        unit.model_dump()
+        for unit in getattr(state, "action_units", [])
+        if unit.segment_id == segment.seg_id
+    ]
     duration = float(voice.duration if voice else segment.estimated_duration or 0.0)
     requires_real_material = bool(need.get("real_material_required"))
     support_level = str(getattr(lineage, "support_level", "") or "")
@@ -215,7 +222,10 @@ def _segment_contract(
             "audio_path": voice.audio_path if voice else "",
             "duration_seconds": round(float(voice.duration), 3) if voice else 0.0,
             "word_timestamp_count": len(voice.word_timestamps) if voice else 0,
+            "word_timestamp_source": getattr(voice, "word_timestamp_source", "") if voice else "",
+            "alignment_backend": getattr(voice, "alignment_backend", "") if voice else "",
         },
+        "action_units": script_action_units,
         "visual": {
             "has_storyboard_shots": bool(segment_shots),
             "shots": [_shot_contract(shot, asset_lookup) for shot in segment_shots],

@@ -124,6 +124,9 @@ def _clean_text(text: str) -> str:
         cleaned = cleaned.replace(bad, "")
     for old, new in replacements.items():
         cleaned = cleaned.replace(old, new)
+    cleaned = re.sub(r"(?i)api\s*ke\b", "API key", cleaned)
+    cleaned = re.sub(r"(?i)api\s*key\b", "API key", cleaned)
+    cleaned = cleaned.replace("免费API key", "免费 API key")
     cleaned = cleaned.replace("[AINews]", "AI News ")
     cleaned = _repair_run_together_english(cleaned)
     cleaned = _normalize_speech_spaces(cleaned)

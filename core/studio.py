@@ -1,9 +1,9 @@
 """LangGraph 主编排 - Pipi 工作室的"项目管理"
 
 Pipeline:
-  scout → trend → researcher → material_scout → asset_scout → material_indexer → script_planner →
-  screenwriter → script_editor → audience → hook_engineer → material_curator → material_backfill →
-  material_reindex → material_recurator → director → quality_repair → voice → visual → editor → critic → publisher
+  The active node sequence is selected by the pipeline profile. The default
+  production_core path keeps only the evidence-to-clip chain; refine and
+  experimental profiles add audience simulation, asset scouting, and publishing.
 
 每个节点是一个 agent。状态在节点之间流动 (PipiState)。
 关键节点支持 checkpoint，可暂停等用户输入。
@@ -21,6 +21,38 @@ from core.state import PipiState, utcnow
 from telemetry import get_logger
 
 log = get_logger("pipi.pipeline")
+
+
+FULL_PIPELINE_NODES = [
+    "producer",
+    "scout",
+    "trend",
+    "researcher",
+    "material_scout",
+    "asset_scout",
+    "material_indexer",
+    "visual_treatment",
+    "script_planner",
+    "screenwriter",
+    "duo_conversation_planner",
+    "script_editor",
+    "audience",
+    "hook_engineer",
+    "material_curator",
+    "material_backfill",
+    "material_reindex",
+    "material_recurator",
+    "director",
+    "quality_repair",
+    "motion_prompt_planner",
+    "motion_designer",
+    "voice",
+    "visual",
+    "editor",
+    "critic",
+    "vision_critic",
+    "publisher",
+]
 
 
 def load_yaml(path: Path) -> dict:
@@ -81,7 +113,15 @@ def _save_phase_snapshot(state: PipiState) -> None:
         log.warning("snapshot failed phase=%s run=%s: %s", state.current_phase, state.run_id, e)
 
 
-def build_graph():
+def pipeline_node_sequence(config: dict | None = None) -> list[str]:
+    """Return the concrete agent sequence for the active profile."""
+    raw_nodes = (((config or {}).get("pipeline") or {}).get("enabled_nodes") or [])
+    if isinstance(raw_nodes, (list, tuple)) and raw_nodes:
+        return [str(node).strip() for node in raw_nodes if str(node).strip()]
+    return list(FULL_PIPELINE_NODES)
+
+
+def build_graph(config: dict | None = None):
     """构建主 pipeline 图
 
     简化版：取消 audience↔hook_engineer 自循环（容易 langgraph 死循环），
@@ -94,71 +134,77 @@ def build_graph():
         visual_treatment, script_planner, screenwriter, duo_conversation_planner, script_editor, audience,
         hook_engineer, material_curator, material_backfill, director, quality_repair,
         motion_prompt_planner, motion_designer, editor, critic, vision_critic, publisher,
+        film_asr_subtitle_extractor, film_ingestor, film_scene_vector_index,
+        film_character_tracker, film_semantic_analyzer, film_story_analyzer,
+        film_hook_selector, film_visual_hook_analyzer, film_teaser_hook, film_screenwriter, film_story_screenwriter_llm,
+        film_clip_binder, semantic_film_clip_binder, film_director,
+        film_rights_guard, film_qc_report, film_preview_review_loop,
     )
     from expression.voice.engine import voice_pipeline
     from expression.visual.engine import visual_pipeline
 
     graph = StateGraph(PipiState)
 
-    graph.add_node("producer", _wrap(producer.run, "producer"))
-    graph.add_node("scout", _wrap(scout.run, "scout"))
-    graph.add_node("trend", _wrap(trend.run, "trend"))
-    graph.add_node("researcher", _wrap(researcher.run, "researcher"))
-    graph.add_node("material_scout", _wrap(material_scout.run, "material_scout"))
-    graph.add_node("asset_scout", _wrap(asset_scout.run, "asset_scout"))
-    graph.add_node("material_indexer", _wrap(material_indexer.run, "material_indexer"))
-    graph.add_node("visual_treatment", _wrap(visual_treatment.run, "visual_treatment"))
-    graph.add_node("script_planner", _wrap(script_planner.run, "script_planner"))
-    graph.add_node("screenwriter", _wrap(screenwriter.run, "screenwriter"))
-    graph.add_node("duo_conversation_planner", _wrap(duo_conversation_planner.run, "duo_conversation_planner"))
-    graph.add_node("script_editor", _wrap(script_editor.run, "script_editor"))
-    graph.add_node("audience", _wrap(audience.run, "audience"))
-    graph.add_node("hook_engineer", _wrap(hook_engineer.run, "hook_engineer"))
-    graph.add_node("material_curator", _wrap(material_curator.run, "material_curator"))
-    graph.add_node("material_backfill", _wrap(material_backfill.run, "material_backfill"))
-    graph.add_node("material_reindex", _wrap(material_indexer.run, "material_reindex"))
-    graph.add_node("material_recurator", _wrap(material_curator.run, "material_recurator"))
-    graph.add_node("director", _wrap(director.run, "director"))
-    graph.add_node("quality_repair", _wrap(quality_repair.run, "quality_repair"))
-    graph.add_node("motion_prompt_planner", _wrap(motion_prompt_planner.run, "motion_prompt_planner"))
-    graph.add_node("motion_designer", _wrap(motion_designer.run, "motion_designer"))
-    graph.add_node("voice", _wrap(voice_pipeline, "voice"))
-    graph.add_node("visual", _wrap(visual_pipeline, "visual"))
-    graph.add_node("editor", _wrap(editor.run, "editor"))
-    graph.add_node("critic", _wrap(critic.run, "critic"))
-    graph.add_node("vision_critic", _wrap(vision_critic.run, "vision_critic"))
-    graph.add_node("publisher", _wrap(publisher.run, "publisher"))
+    registry: dict[str, Callable[[PipiState], PipiState]] = {
+        "producer": producer.run,
+        "scout": scout.run,
+        "trend": trend.run,
+        "researcher": researcher.run,
+        "material_scout": material_scout.run,
+        "asset_scout": asset_scout.run,
+        "material_indexer": material_indexer.run,
+        "visual_treatment": visual_treatment.run,
+        "script_planner": script_planner.run,
+        "screenwriter": screenwriter.run,
+        "duo_conversation_planner": duo_conversation_planner.run,
+        "script_editor": script_editor.run,
+        "audience": audience.run,
+        "hook_engineer": hook_engineer.run,
+        "material_curator": material_curator.run,
+        "material_backfill": material_backfill.run,
+        "material_reindex": material_indexer.run,
+        "material_recurator": material_curator.run,
+        "director": director.run,
+        "quality_repair": quality_repair.run,
+        "motion_prompt_planner": motion_prompt_planner.run,
+        "motion_designer": motion_designer.run,
+        "voice": voice_pipeline,
+        "visual": visual_pipeline,
+        "editor": editor.run,
+        "critic": critic.run,
+        "vision_critic": vision_critic.run,
+        "publisher": publisher.run,
+        "film_asr_subtitle_extractor": film_asr_subtitle_extractor.run,
+        "film_ingestor": film_ingestor.run,
+        "film_scene_vector_index": film_scene_vector_index.run,
+        "film_character_tracker": film_character_tracker.run,
+        "film_semantic_analyzer": film_semantic_analyzer.run,
+        "film_story_analyzer": film_story_analyzer.run,
+        "film_hook_selector": film_hook_selector.run,
+        "film_visual_hook_analyzer": film_visual_hook_analyzer.run,
+        "film_teaser_hook": film_teaser_hook.run,
+        "film_screenwriter": film_screenwriter.run,
+        "film_story_screenwriter_llm": film_story_screenwriter_llm.run,
+        "film_clip_binder": film_clip_binder.run,
+        "semantic_film_clip_binder": semantic_film_clip_binder.run,
+        "film_director": film_director.run,
+        "film_rights_guard": film_rights_guard.run,
+        "film_qc_report": film_qc_report.run,
+        "film_preview_review_loop": film_preview_review_loop.run,
+    }
+    node_names = pipeline_node_sequence(config)
+    unknown = [name for name in node_names if name not in registry]
+    if unknown:
+        raise ValueError(f"unknown pipeline nodes: {', '.join(unknown)}")
 
-    # 线性流（去掉死循环风险）
-    graph.add_edge(START, "producer")
-    graph.add_edge("producer", "scout")
-    graph.add_edge("scout", "trend")
-    graph.add_edge("trend", "researcher")
-    graph.add_edge("researcher", "material_scout")
-    graph.add_edge("material_scout", "asset_scout")
-    graph.add_edge("asset_scout", "material_indexer")
-    graph.add_edge("material_indexer", "visual_treatment")
-    graph.add_edge("visual_treatment", "script_planner")
-    graph.add_edge("script_planner", "screenwriter")
-    graph.add_edge("screenwriter", "duo_conversation_planner")
-    graph.add_edge("duo_conversation_planner", "script_editor")
-    graph.add_edge("script_editor", "audience")
-    graph.add_edge("audience", "hook_engineer")
-    graph.add_edge("hook_engineer", "material_curator")
-    graph.add_edge("material_curator", "material_backfill")
-    graph.add_edge("material_backfill", "material_reindex")
-    graph.add_edge("material_reindex", "material_recurator")
-    graph.add_edge("material_recurator", "director")
-    graph.add_edge("director", "quality_repair")
-    graph.add_edge("quality_repair", "motion_prompt_planner")
-    graph.add_edge("motion_prompt_planner", "motion_designer")
-    graph.add_edge("motion_designer", "voice")
-    graph.add_edge("voice", "visual")
-    graph.add_edge("visual", "editor")
-    graph.add_edge("editor", "critic")
-    graph.add_edge("critic", "vision_critic")
-    graph.add_edge("vision_critic", "publisher")
-    graph.add_edge("publisher", END)
+    for name in node_names:
+        graph.add_node(name, _wrap(registry[name], name))
+
+    previous = START
+    for name in node_names:
+        graph.add_edge(previous, name)
+        previous = name
+    graph.add_edge(previous, END)
 
     return graph
 
@@ -209,7 +255,7 @@ class Studio:
         if state is None:
             state = self.make_state(**brief_kwargs)
 
-        graph = build_graph().compile()
+        graph = build_graph(state.config).compile()
         # recursion_limit 设小一点，遇到死循环立刻报错而不是跑半天
         result_dict: dict[str, Any] = graph.invoke(
             state, config={"recursion_limit": 50},

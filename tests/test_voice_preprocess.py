@@ -1,6 +1,6 @@
 from core.state import Segment
 from expression.voice.preprocess import TERM_MAP, for_subtitle, for_tts
-from expression.voice.single import _delivery_settings
+from expression.voice.single import _delivery_settings, language_for_tts, target_language_for_tts
 
 
 def _contains_cjk(text: str) -> bool:
@@ -97,6 +97,48 @@ def test_for_tts_preserves_english_brand_names_for_english_voice():
     assert "谷歌" not in text
     assert "微软" not in text
     assert "大模型" not in text
+
+
+def test_language_for_tts_keeps_chinese_sentences_with_many_terms_mixed():
+    text = "再把Qwen3.7、Cursor Composer 2.5和Anthropic收购Stainless放回来"
+
+    assert language_for_tts(text) == "mixed"
+
+
+def test_english_run_does_not_force_chinese_source_leadin_to_english_voice():
+    state = type("State", (), {"content_language": "en"})()
+    text = "先看这条真实来源：Computer Science > Artificial Intelligence Title: Frontier Models"
+
+    assert target_language_for_tts(text, state) == "mixed"
+
+
+def test_for_tts_mixed_mode_preserves_english_product_names():
+    text = for_tts(
+        "别只盯 Qwen3.7，OpenAI for Singapore 和 Content Credentials 都是信号",
+        purpose="evidence",
+        target_language="mixed",
+    )
+
+    assert "Qwen 3.7" in text
+    assert "OpenAI for Singapore" in text
+    assert "Content Credentials" in text
+    assert "通义千问" not in text
+
+
+def test_phrase_pacing_does_not_split_acronyms_or_model_versions():
+    from core.segment_alignment import phrase_pace_tts_text
+    from core.state import PipiState
+
+    api_text = for_tts("把API变成SDK入口", purpose="evidence", target_language="mixed")
+    gemini_text = for_tts("Gemini 3 flashpreview 今天发布", purpose="evidence", target_language="mixed")
+
+    api_paced = phrase_pace_tts_text(api_text, state=PipiState(), target_language="mixed")
+    gemini_paced = phrase_pace_tts_text(gemini_text, state=PipiState(), target_language="mixed")
+
+    assert "A P，I" not in api_paced
+    assert "S D，K" not in api_paced
+    assert "Gemini，3" not in gemini_paced
+    assert "flash，preview" not in gemini_paced
 
 
 def test_for_tts_english_mode_never_localizes_term_map_to_cjk():

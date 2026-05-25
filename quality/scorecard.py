@@ -276,6 +276,59 @@ def _claim_lineage_metrics(state: PipiState) -> dict[str, Any]:
     }
 
 
+def _motion_asset_layer_metrics(state: PipiState, total_shots: int) -> dict[str, Any]:
+    sb = state.storyboard
+    if not sb:
+        return {
+            "motion_spec_shot_count": 0,
+            "motion_layered_shot_count": 0,
+            "motion_spec_ratio": 0.0,
+            "asset_layer_count": 0,
+            "asset_layer_bound_count": 0,
+            "asset_layer_bound_ratio": 0.0,
+            "brand_asset_layer_count": 0,
+            "brand_asset_layer_bound_count": 0,
+            "brand_asset_path_ratio": 0.0,
+        }
+    motion_spec_shot_count = 0
+    motion_layered_shot_count = 0
+    asset_layer_count = 0
+    asset_layer_bound_count = 0
+    brand_asset_layer_count = 0
+    brand_asset_layer_bound_count = 0
+    for shot in sb.shots:
+        spec = getattr(shot, "motion_spec", None)
+        if isinstance(spec, dict) and spec:
+            motion_spec_shot_count += 1
+            layers = spec.get("asset_layers")
+            if isinstance(layers, list):
+                for layer in layers:
+                    if not isinstance(layer, dict):
+                        continue
+                    asset_layer_count += 1
+                    has_path = bool(str(layer.get("path") or "").strip())
+                    if has_path:
+                        asset_layer_bound_count += 1
+                    if str(layer.get("type") or "") == "brand_icon":
+                        brand_asset_layer_count += 1
+                        if has_path:
+                            brand_asset_layer_bound_count += 1
+        if getattr(shot, "asset_status", "") == "ready_motion_layer":
+            motion_layered_shot_count += 1
+    total = max(total_shots, 1)
+    return {
+        "motion_spec_shot_count": motion_spec_shot_count,
+        "motion_layered_shot_count": motion_layered_shot_count,
+        "motion_spec_ratio": round(motion_spec_shot_count / total, 3),
+        "asset_layer_count": asset_layer_count,
+        "asset_layer_bound_count": asset_layer_bound_count,
+        "asset_layer_bound_ratio": round(asset_layer_bound_count / max(asset_layer_count, 1), 3),
+        "brand_asset_layer_count": brand_asset_layer_count,
+        "brand_asset_layer_bound_count": brand_asset_layer_bound_count,
+        "brand_asset_path_ratio": round(brand_asset_layer_bound_count / max(brand_asset_layer_count, 1), 3),
+    }
+
+
 def score_state(state: PipiState) -> dict[str, Any]:
     sb = state.storyboard
     render = state.render_output
@@ -338,6 +391,7 @@ def score_state(state: PipiState) -> dict[str, Any]:
     )
     video_reuse_metrics = _video_parent_reuse_metrics(state)
     claim_lineage_metrics = _claim_lineage_metrics(state)
+    motion_asset_metrics = _motion_asset_layer_metrics(state, len(sb.shots))
     subtitle_gap = _subtitle_max_gap_seconds(state)
     subtitle_overflow_metrics = _subtitle_overflow_metrics(state)
     bottom_title_metrics = _bottom_title_fit_metrics(state, resolution)
@@ -355,6 +409,34 @@ def score_state(state: PipiState) -> dict[str, Any]:
             f"{claim_lineage_metrics['claim_segment_count']}"
         )
         recommendations.append("先用 claim_lineage/material_backfill 补齐每个事实段的来源或素材，再交给 director。")
+    gate_cfg = (((state.config or {}).get("quality_gates", {}) or {}).get("frontier_editorial", {}) or {})
+    if gate_cfg.get("enabled", False):
+        min_real = float(gate_cfg.get("min_real_material_ratio", 0.65))
+        min_motion = float(gate_cfg.get("min_motion_spec_ratio", 0.80))
+        min_brand_paths = float(gate_cfg.get("min_brand_asset_path_ratio", 0.60))
+        require_lineage = bool(gate_cfg.get("require_claim_lineage", True))
+        if real_ratio < min_real:
+            score -= 8
+            issues.append(f"前沿部质量门：真实底层素材占比不足 ({real_ratio:.0%} < {min_real:.0%})")
+            recommendations.append("优先补截图、公开视频片段或屏录，别让纯生成画面承担事实段。")
+        if motion_asset_metrics["motion_spec_ratio"] < min_motion:
+            score -= 10
+            issues.append(
+                "前沿部质量门：可执行 MotionSpec 镜头不足 "
+                f"({motion_asset_metrics['motion_spec_ratio']:.0%} < {min_motion:.0%})"
+            )
+            recommendations.append("保持 motion_prompt_planner -> motion_designer -> motion_spec overlay 全链路开启。")
+        if motion_asset_metrics["brand_asset_path_ratio"] < min_brand_paths:
+            score -= 8
+            issues.append(
+                "前沿部质量门：品牌/图标上层图层缺本地可发布资产 "
+                f"({motion_asset_metrics['brand_asset_path_ratio']:.0%} < {min_brand_paths:.0%})"
+            )
+            recommendations.append("让 asset_scout 注入 reference_label，或在 manual_assets 配置已授权 logo/icon。")
+        if require_lineage and claim_lineage_metrics["unsupported_claim_count"]:
+            score -= 8
+            issues.append("前沿部质量门：事实段必须做到 unbound_claims=0")
+            recommendations.append("先绑定每个事实段的 material_ids/source_urls，再进入动效包装。")
     if image_motion_ratio > 0.35:
         score -= 10
         issues.append(f"AI 生图动效占比偏高 ({image_motion_ratio:.0%})")
@@ -425,9 +507,17 @@ def score_state(state: PipiState) -> dict[str, Any]:
         score -= 6
         issues.append("底部大标题可能越界")
         recommendations.append("底部大标题必须先压缩成短概括，再按安全区折行。")
-    if state.errors:
-        score -= min(20, len(state.errors) * 5)
-        issues.append(f"run 中存在 {len(state.errors)} 条错误")
+    blocking_errors = [
+        err for err in state.errors
+        if str(getattr(err, "severity", "") or "").lower() in {"error", "critical"}
+    ]
+    warning_errors = [
+        err for err in state.errors
+        if str(getattr(err, "severity", "") or "").lower() not in {"error", "critical"}
+    ]
+    if blocking_errors:
+        score -= min(20, len(blocking_errors) * 5)
+        issues.append(f"run 中存在 {len(blocking_errors)} 条阻断错误")
 
     critic = _last_critic_decision(state)
     critic_scores = critic.get("scores", {}) if isinstance(critic, dict) else {}
@@ -457,10 +547,12 @@ def score_state(state: PipiState) -> dict[str, Any]:
             "source_max_seconds": round(source_max_seconds, 3),
             **video_reuse_metrics,
             **claim_lineage_metrics,
+            **motion_asset_metrics,
             "subtitle_max_gap_seconds": subtitle_gap,
             **subtitle_overflow_metrics,
             **bottom_title_metrics,
-            "error_count": len(state.errors),
+            "error_count": len(blocking_errors),
+            "warning_count": len(warning_errors),
             "critic_scores": critic_scores,
         },
     }

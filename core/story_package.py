@@ -164,13 +164,13 @@ def _preferred_asset_kinds(segment: Segment) -> list[str]:
     style = (segment.visual_style or "").lower()
     kinds: list[str] = []
     if purpose in {"hook", "punchline", "cta", "outro"}:
-        kinds.extend(["freeze_frame", "code_video", "image_motion"])
+        kinds.extend(["semantic_clip", "video_clip", "web_screenshot", "open_image"])
     elif purpose in {"data", "number", "metric"}:
-        kinds.extend(["animation_data", "data_card", "web_screenshot", "article"])
+        kinds.extend(["web_screenshot", "article", "semantic_clip", "video_clip"])
     elif purpose in {"setup", "evidence", "reveal", "main_info", "counter"}:
         kinds.extend(["semantic_clip", "video_clip", "open_video", "web_screenshot", "open_image", "article"])
     else:
-        kinds.extend(["semantic_clip", "video_clip", "web_screenshot", "animation_data", "image_motion"])
+        kinds.extend(["semantic_clip", "video_clip", "web_screenshot", "open_image"])
 
     if style in {"screenshot", "screen_capture"}:
         kinds.insert(0, "web_screenshot")
@@ -178,7 +178,7 @@ def _preferred_asset_kinds(segment: Segment) -> list[str]:
         kinds.insert(0, "semantic_clip")
         kinds.insert(1, "open_video")
     if style == "animation":
-        kinds.insert(0, "animation_data")
+        kinds.insert(0, "web_screenshot")
     return list(dict.fromkeys(kinds))
 
 
@@ -206,15 +206,18 @@ def _primary_asset_kind(preferred: list[str]) -> str:
 
 def _fallback_animation_for_need(need: dict[str, Any]) -> dict[str, Any]:
     purpose = (need.get("purpose") or "").lower()
-    preferred = set(need.get("preferred_asset_kinds") or [])
-    if "animation_data" in preferred or purpose in {"data", "number", "metric"}:
+    if purpose in {"data", "number", "metric"}:
         return {
-            "engine": "animation",
-            "component": "data_card",
-            "kicker": "关键数字",
+            "engine": "transparent_overlay",
+            "component": "source_bound_metric_callout",
+            "kicker": "",
             "title_seed": _compact(need.get("visual_hint") or need.get("text") or "关键数字", 48),
-            "body_policy": "metrics_only",
-            "forbidden": ["不要把整段口播正文做成画面文字", "不要展示内部流程词"],
+            "body_policy": "no_public_text",
+            "forbidden": [
+                "不要生成 data_card / fact_grid / 纯文字数字卡",
+                "不要把整段口播正文做成画面文字",
+                "没有真实素材时宁可黑场，不要假装有来源",
+            ],
         }
     return {
         "engine": "image_motion",
@@ -330,6 +333,11 @@ def _need_from_segment(segment: Segment, topic_keywords: list[str]) -> dict[str,
 def _animation_available_for_need(state: PipiState, need: dict[str, Any]) -> dict[str, Any] | None:
     if "animation_data" not in need["preferred_asset_kinds"]:
         return None
+    visual_generation_cfg = ((state.config or {}).get("visual_generation", {}) or {})
+    local_animation_cfg = (visual_generation_cfg.get("local_animation", {}) or {})
+    writing_cfg = ((state.config or {}).get("writing", {}) or {})
+    if not bool(local_animation_cfg.get("enabled", False) or writing_cfg.get("allow_animation_data_units", False)):
+        return None
     pack = state.research_pack
     if not pack or not pack.animation_data:
         return None
@@ -424,7 +432,7 @@ def _coverage_status(need: dict[str, Any], matches: list[dict[str, Any]]) -> str
     if not matches:
         return "missing"
     strong = matches[0]
-    if strong["kind"] in {"semantic_clip", "video_clip", "open_video", "web_screenshot", "animation_data"}:
+    if strong["kind"] in {"semantic_clip", "video_clip", "open_video", "web_screenshot", "open_image"}:
         return "covered"
     return "partial"
 

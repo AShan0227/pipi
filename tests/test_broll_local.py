@@ -217,7 +217,7 @@ def test_broll_source_audio_policy_controls_mix_level(tmp_path, monkeypatch):
     assert payload["action_unit_id"] == "au_1"
 
 
-def test_broll_cover_mode_uses_fill_crop_for_squareish_media(tmp_path, monkeypatch):
+def test_broll_cover_mode_still_preserves_full_material_inside_shell(tmp_path, monkeypatch):
     local_video = tmp_path / "square.webm"
     local_video.write_bytes(b"video")
 
@@ -227,5 +227,6 @@ def test_broll_cover_mode_uses_fill_crop_for_squareish_media(tmp_path, monkeypat
     assert broll._local_broll_fit_mode(local_video, state) == "cover"
 
     filter_arg = broll._preserve_material_filter(1080, 1920, 30, fit_w=980, fit_h=1040, fit_mode="cover")
-    assert "force_original_aspect_ratio=increase" in filter_arg
-    assert "crop=980:1040" in filter_arg
+    assert "force_original_aspect_ratio=decrease" in filter_arg
+    assert "crop=980:1040" not in filter_arg
+    assert "boxblur" not in filter_arg

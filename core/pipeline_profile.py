@@ -11,17 +11,101 @@ import os
 from typing import Any
 
 
+PRODUCTION_CORE_NODES = [
+    "producer",
+    "scout",
+    "trend",
+    "researcher",
+    "material_scout",
+    "material_indexer",
+    "script_planner",
+    "screenwriter",
+    "script_editor",
+    "hook_engineer",
+    "material_curator",
+    "material_backfill",
+    "material_reindex",
+    "material_recurator",
+    "director",
+    "quality_repair",
+    "motion_prompt_planner",
+    "motion_designer",
+    "voice",
+    "visual",
+    "editor",
+    "critic",
+    "vision_critic",
+]
+
+REFINE_NODES = [
+    "producer",
+    "scout",
+    "trend",
+    "researcher",
+    "material_scout",
+    "asset_scout",
+    "material_indexer",
+    "visual_treatment",
+    "script_planner",
+    "screenwriter",
+    "duo_conversation_planner",
+    "script_editor",
+    "audience",
+    "hook_engineer",
+    "material_curator",
+    "material_backfill",
+    "material_reindex",
+    "material_recurator",
+    "director",
+    "quality_repair",
+    "motion_prompt_planner",
+    "motion_designer",
+    "voice",
+    "visual",
+    "editor",
+    "critic",
+    "vision_critic",
+]
+
+EXPERIMENTAL_NODES = [*REFINE_NODES, "publisher"]
+
+FILM_EXPLAINER_NODES = [
+    "film_asr_subtitle_extractor",
+    "film_ingestor",
+    "film_scene_vector_index",
+    "film_character_tracker",
+    "film_semantic_analyzer",
+    "film_story_analyzer",
+    "film_hook_selector",
+    "film_visual_hook_analyzer",
+    "film_teaser_hook",
+    "film_screenwriter",
+    "film_story_screenwriter_llm",
+    "semantic_film_clip_binder",
+    "film_rights_guard",
+    "film_director",
+    "voice",
+    "editor",
+    "film_qc_report",
+    "film_preview_review_loop",
+]
+
+
 PROFILES: dict[str, dict[str, Any]] = {
-    "production": {
+    "production_core": {
         "pipeline": {
-            "profile": "production",
-            "profile_label": "稳定生产模式",
+            "profile": "production_core",
+            "profile_label": "正式出片主链路",
+            "enabled_nodes": PRODUCTION_CORE_NODES,
             "profile_features": {
                 "action_units": "pyscenedetect+opencv",
                 "visual_memory": "jsonl",
-                "motion_renderer": "native",
+                "motion_renderer": "remotion_overlay/native_fallback",
+                "optional_layers": "refine/experimental",
             },
         },
+        "asset_scout": {"enabled": False},
+        "audience_simulation": {"enabled": False},
         "material_indexer": {
             "scene_detect_enabled": True,
             "action_unit_motion_score_enabled": True,
@@ -36,12 +120,13 @@ PROFILES: dict[str, dict[str, Any]] = {
         "output": {
             "motion_renderer": {
                 "enabled": True,
-                "provider": "native",
+                "provider": "remotion",
                 "apply_to_existing_material": True,
+                "existing_material_layer_mode": "overlay",
                 "fallback_to_original": True,
             },
             "motion_effects": {"enabled": False},
-            "montage": {"enabled": False},
+            "montage": {"enabled": True},
         },
         "visual_generation": {
             "local_animation": {
@@ -60,10 +145,11 @@ PROFILES: dict[str, dict[str, Any]] = {
         "pipeline": {
             "profile": "refine",
             "profile_label": "精修模式",
+            "enabled_nodes": REFINE_NODES,
             "profile_features": {
                 "action_units": "pyscenedetect+opencv",
                 "visual_memory": "openclip+chroma",
-                "motion_renderer": "native",
+                "motion_renderer": "remotion_overlay/native_fallback",
             },
         },
         "material_indexer": {
@@ -85,10 +171,13 @@ PROFILES: dict[str, dict[str, Any]] = {
         "output": {
             "motion_renderer": {
                 "enabled": True,
-                "provider": "native",
+                "provider": "remotion",
                 "apply_to_existing_material": True,
+                "existing_material_layer_mode": "overlay",
                 "fallback_to_original": True,
-            }
+            },
+            "motion_effects": {"enabled": False},
+            "montage": {"enabled": True},
         },
         "visual_generation": {
             "local_animation": {
@@ -107,6 +196,7 @@ PROFILES: dict[str, dict[str, Any]] = {
         "pipeline": {
             "profile": "experimental",
             "profile_label": "实验模式",
+            "enabled_nodes": EXPERIMENTAL_NODES,
             "profile_features": {
                 "action_units": "pyscenedetect+opencv",
                 "visual_memory": "openclip+chroma",
@@ -134,8 +224,11 @@ PROFILES: dict[str, dict[str, Any]] = {
                 "enabled": True,
                 "provider": "auto",
                 "apply_to_existing_material": True,
+                "existing_material_layer_mode": "overlay",
                 "fallback_to_original": True,
-            }
+            },
+            "motion_effects": {"enabled": False},
+            "montage": {"enabled": True},
         },
         # Keep old free-form local animation engines disabled even in
         # experimental mode. The experimental surface is the MotionSpec renderer,
@@ -152,6 +245,54 @@ PROFILES: dict[str, dict[str, Any]] = {
             "llm_enrich": False,
             "write_report": True,
         },
+    },
+    "film_explainer": {
+        "pipeline": {
+            "profile": "film_explainer",
+            "profile_label": "影视解说本地片源链路",
+            "enabled_nodes": FILM_EXPLAINER_NODES,
+            "profile_features": {
+                "input": "legal_local_film_or_tv_file",
+                "indexing": "ffprobe+pyscenedetect_or_fixed_windows+local_subtitles+optional_asr",
+                "semantics": "scene_vectors+characters+plot_actions+hook_candidates",
+                "binding": "script_action_unit_to_semantic_scene_dedupe_rhythm_guard",
+                "render": "existing_voice_subtitle_timeline",
+                "guard": "rights_manifest+clip_duration_limits+qc_review_packet",
+            },
+        },
+        "material_indexer": {
+            "enabled": False,
+            "clip_embedding_enabled": False,
+            "chroma_enabled": False,
+        },
+        "material_memory": {
+            "enabled": False,
+            "backend": "jsonl",
+            "chroma_enabled": False,
+        },
+        "output": {
+            "motion_renderer": {
+                "enabled": False,
+                "provider": "none",
+                "apply_to_existing_material": False,
+            },
+            "motion_effects": {"enabled": False},
+            "montage": {"enabled": True},
+            "timeline_transitions": {
+                "enabled": True,
+                "mode": "fade_handles",
+                "duration_seconds": 0.10,
+                "apply_to_engines": ["broll"],
+            },
+        },
+        "visual_generation": {
+            "local_animation": {
+                "enabled": False,
+                "disabled_engines": ["animation", "html_anim", "motion_spec"],
+                "disabled_action": "blank",
+            }
+        },
+        "motion_prompt_planner": {"enabled": False},
     },
 }
 
@@ -178,15 +319,17 @@ def selected_profile(config: dict[str, Any] | None = None, profile: str | None =
         or "production"
     )
     name = str(raw or "production").strip().lower()
-    if name in {"prod", "formal"}:
-        name = "production"
+    if name in {"prod", "formal", "production", "core"}:
+        name = "production_core"
     if name in {"quality", "polish"}:
         name = "refine"
     if name in {"exp", "lab"}:
         name = "experimental"
+    if name in {"film", "movie", "film_explain", "film_commentary", "影视解说"}:
+        name = "film_explainer"
     if name == "custom":
         return "custom"
-    return name if name in PROFILES else "production"
+    return name if name in PROFILES else "production_core"
 
 
 def apply_pipeline_profile(config: dict[str, Any], profile: str | None = None) -> dict[str, Any]:
@@ -210,10 +353,13 @@ def apply_pipeline_profile(config: dict[str, Any], profile: str | None = None) -
 
 def profile_summary(config: dict[str, Any]) -> dict[str, Any]:
     pipeline = (config or {}).get("pipeline") or {}
+    enabled_nodes = pipeline.get("enabled_nodes") or []
     return {
-        "profile": pipeline.get("profile") or "production",
+        "profile": pipeline.get("profile") or "production_core",
         "label": pipeline.get("profile_label") or "",
         "features": pipeline.get("profile_features") or {},
+        "enabled_nodes": enabled_nodes,
+        "node_count": len(enabled_nodes) if isinstance(enabled_nodes, list) else 0,
         "clip_embedding_enabled": bool(((config or {}).get("material_indexer") or {}).get("clip_embedding_enabled")),
         "chroma_enabled": bool(((config or {}).get("material_indexer") or {}).get("chroma_enabled"))
         or bool(((config or {}).get("material_memory") or {}).get("chroma_enabled")),

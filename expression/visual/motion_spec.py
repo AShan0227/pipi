@@ -9,9 +9,9 @@ with this CLI contract:
 
   node render.mjs --spec shot.motion.json --out shot.mp4 --width 1080 --height 1920 --fps 30 --duration 3.0
 
-If the configured command or renderer is unavailable, this module falls back to
-the existing local html_anim/image_motion path so the visual pipeline remains
-deliverable.
+If the configured command or renderer is unavailable, this module keeps the
+original real material or uses a black hold. It must not generate fallback
+cards.
 """
 from __future__ import annotations
 
@@ -32,7 +32,10 @@ from core.visual_spec import (
     public_motion_spec,
     sanitize_public_text,
 )
-from expression.visual import html_anim, image_motion
+from expression.visual import blank
+
+
+REAL_MATERIAL_ENGINES = {"broll", "clip_search", "screenshot", "screen_capture"}
 
 
 def motion_renderer_config(state: PipiState | None) -> dict[str, Any]:
@@ -42,6 +45,7 @@ def motion_renderer_config(state: PipiState | None) -> dict[str, Any]:
     cfg.setdefault("command", "node")
     cfg.setdefault("entry", "./style/motion_renderer/render.mjs")
     cfg.setdefault("apply_to_existing_material", True)
+    cfg.setdefault("existing_material_layer_mode", "overlay")
     cfg.setdefault("fallback_to_original", True)
     cfg.setdefault("fallback_provider", "native")
     cfg.setdefault("timeout_seconds", 180)
@@ -95,7 +99,14 @@ def _motion_spec_path(out_path: str) -> Path:
     return out_p.with_suffix(".motion.json")
 
 
-def _render_with_node(spec: MotionSpec, shot: Shot, out_path: str, state: PipiState) -> bool:
+def _render_with_node(
+    spec: MotionSpec,
+    shot: Shot,
+    out_path: str,
+    state: PipiState,
+    *,
+    layer_mode: str | None = None,
+) -> bool:
     cfg = motion_renderer_config(state)
     available, reason = _node_renderer_available(cfg)
     if not available:
@@ -139,6 +150,8 @@ def _render_with_node(spec: MotionSpec, shot: Shot, out_path: str, state: PipiSt
     provider = str(cfg.get("provider") or "").strip()
     if provider:
         cmd.extend(["--provider", provider])
+    if layer_mode:
+        cmd.extend(["--layer-mode", layer_mode])
 
     timeout = float(cfg.get("timeout_seconds", 180))
 
@@ -207,7 +220,12 @@ def _render_with_node(spec: MotionSpec, shot: Shot, out_path: str, state: PipiSt
     state.add_decision(
         agent="visual.motion_spec",
         decision_type="node_renderer_used",
-        chosen={"shot_id": shot.shot_id, "spec_path": str(spec_path), "out_path": out_path},
+        chosen={
+            "shot_id": shot.shot_id,
+            "spec_path": str(spec_path),
+            "out_path": out_path,
+            "layer_mode": layer_mode or "",
+        },
         confidence=0.9,
     )
     return True
@@ -272,58 +290,18 @@ def visual_spec_from_motion(spec: MotionSpec) -> VisualSpec:
     )
 
 
-def _fallback_html_anim(spec: MotionSpec, shot: Shot, out_path: str, state: PipiState) -> bool:
-    fallback_spec = visual_spec_from_motion(spec)
-    original_prompt = shot.visual_prompt
-    try:
-        shot.visual_prompt = dump_visual_spec(
-            fallback_spec.component,
-            kicker=fallback_spec.kicker,
-            title=fallback_spec.title,
-            subtitle=fallback_spec.subtitle,
-            body=fallback_spec.body,
-            source_name=fallback_spec.source_name,
-            source_url=fallback_spec.source_url,
-            metrics=fallback_spec.metrics,
-            items=fallback_spec.items,
-            accent=fallback_spec.accent,
-        )
-        html_anim.render(shot, out_path, state)
-        shot.asset_status = "ready_motion_spec_fallback_html_anim"
-        state.add_decision(
-            agent="visual.motion_spec",
-            decision_type="local_renderer_used",
-            chosen={"shot_id": shot.shot_id, "renderer": "html_anim"},
-            confidence=0.75,
-        )
-        return True
-    except Exception as exc:
-        state.add_error(
-            agent="visual.motion_spec",
-            severity="warning",
-            message=f"motion_spec html_anim fallback failed, using no-text motion: {exc}",
-        )
-        return False
-    finally:
-        shot.visual_prompt = original_prompt
-
-
-def _fallback_image_motion(spec: MotionSpec, shot: Shot, out_path: str, state: PipiState) -> str:
-    original_prompt = shot.visual_prompt
-    original_overlay = shot.caption_overlay
-    source = public_motion_spec(spec).source_asset
-    prompt = "AI news documentary source material, structured motion focus, no readable text, no watermark"
-    if source.title:
-        prompt = f"{source.title}, {prompt}"
-    try:
-        shot.visual_prompt = prompt
-        shot.caption_overlay = ""
-        image_motion.render(shot, out_path, state)
-        shot.asset_status = "ready_motion_spec_fallback_image_motion"
-        return out_path
-    finally:
-        shot.visual_prompt = original_prompt
-        shot.caption_overlay = original_overlay
+def _fallback_blank(shot: Shot, out_path: str, state: PipiState) -> str:
+    shot.caption_overlay = ""
+    blank.render(shot, out_path, state)
+    shot.asset_status = "ready_no_material_blank"
+    state.add_decision(
+        agent="visual.motion_spec",
+        decision_type="motion_spec_missing_blank",
+        chosen={"shot_id": shot.shot_id},
+        rationale="MotionSpec 独立渲染失败时不再回退 html/card/image_motion，只生成黑场。",
+        confidence=0.9,
+    )
+    return out_path
 
 
 def render(shot: Shot, out_path: str, state: PipiState) -> str:
@@ -335,9 +313,7 @@ def render(shot: Shot, out_path: str, state: PipiState) -> str:
 
     if _render_with_node(spec, shot, out_path, state):
         return out_path
-    if _fallback_html_anim(spec, shot, out_path, state):
-        return out_path
-    return _fallback_image_motion(spec, shot, out_path, state)
+    return _fallback_blank(shot, out_path, state)
 
 
 def render_motion_layer(shot: Shot, state: PipiState) -> bool:
@@ -345,11 +321,15 @@ def render_motion_layer(shot: Shot, state: PipiState) -> bool:
 
     This is the production path for PIPI: director/material layers choose real
     video or screenshots first, ``motion_designer`` writes a MotionSpec, and the
-    optional Node renderer adds camera motion/callouts without replacing the
-    factual source visual.
+    optional Node renderer keeps that factual source stable and composites
+    Remotion/native HUD, callout, scan, or highlight layers on top.
     """
     cfg = motion_renderer_config(state)
     if not cfg.get("enabled", False) or not cfg.get("apply_to_existing_material", True):
+        return False
+    if str(getattr(shot, "visual_engine", "") or "") not in REAL_MATERIAL_ENGINES:
+        return False
+    if "blank" in str(getattr(shot, "asset_status", "") or "") or "fallback" in str(getattr(shot, "asset_status", "") or ""):
         return False
     if not shot.motion_spec or not shot.asset_path:
         return False
@@ -375,7 +355,8 @@ def render_motion_layer(shot: Shot, state: PipiState) -> bool:
 
     output_path = source_path.with_name(f"{source_path.stem}.motion.mp4")
     previous_status = shot.asset_status
-    if not _render_with_node(spec, shot, str(output_path), state):
+    layer_mode = str(cfg.get("existing_material_layer_mode") or cfg.get("layer_mode") or "overlay").strip()
+    if not _render_with_node(spec, shot, str(output_path), state, layer_mode=layer_mode):
         if cfg.get("fallback_to_original", True):
             shot.asset_path = str(source_path)
             shot.asset_status = previous_status
@@ -391,6 +372,7 @@ def render_motion_layer(shot: Shot, state: PipiState) -> bool:
             "out_path": str(output_path),
             "component": spec.component,
             "preset": spec.preset,
+            "layer_mode": layer_mode,
         },
         confidence=0.86,
     )

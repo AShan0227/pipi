@@ -2,6 +2,7 @@ from pathlib import Path
 
 from agents import director as director_module
 from agents.director import (
+    _apply_ai_generated_video_policy,
     _apply_comfyui_concept_fill,
     _apply_representative_opening,
     _apply_segment_bound_visual_hints,
@@ -728,6 +729,49 @@ def test_comfyui_concept_fill_is_opt_in_and_skips_evidence():
     assert result["comfyui_concept_slots"] == 1
     assert [shot.visual_engine for shot in storyboard.shots] == ["image_motion", "image_motion", "comfy_image"]
     assert "not a screenshot" in storyboard.shots[2].visual_prompt
+
+
+def test_ai_gen_policy_converts_only_allowed_concept_slots():
+    script = Script(
+        topic_id="topic_1",
+        title="AI daily news",
+        hook="今天看三个信号。",
+        outro="明天继续。",
+        segments=[
+            Segment(seg_id="seg_hook", order=1, purpose="hook", text="今天先看一个反常识信号"),
+            Segment(seg_id="seg_evidence", order=2, purpose="evidence", text="这条来源截图能证明时间线"),
+            Segment(seg_id="seg_opinion", order=3, purpose="opinion", text="我的判断是这会改变团队分工"),
+        ],
+    )
+    storyboard = Storyboard(
+        script_id=script.script_id,
+        shots=[
+            Shot(shot_id="shot_hook", segment_id="seg_hook", order=1, duration=4, visual_engine="image_motion"),
+            Shot(shot_id="shot_evidence", segment_id="seg_evidence", order=2, duration=4, visual_engine="image_motion"),
+            Shot(shot_id="shot_opinion", segment_id="seg_opinion", order=3, duration=4, visual_engine="blank"),
+        ],
+    )
+
+    result = _apply_ai_generated_video_policy(
+        storyboard,
+        script,
+        {
+            "director": {
+                "ai_gen_policy": {
+                    "enabled": True,
+                    "provider": "seedance",
+                    "max_shots_per_video": 2,
+                    "purposes": ["hook", "opinion"],
+                    "protected_purposes": ["evidence"],
+                    "replace_engines": ["image_motion", "blank"],
+                }
+            }
+        },
+    )
+
+    assert result["ai_gen_policy_converted"] == 2
+    assert [shot.visual_engine for shot in storyboard.shots] == ["ai_gen", "image_motion", "ai_gen"]
+    assert all("no readable text" in shot.visual_prompt for shot in storyboard.shots if shot.visual_engine == "ai_gen")
 
 
 def test_safe_material_targets_filter_failed_urls_and_prefer_ready_local(tmp_path):
@@ -1972,7 +2016,7 @@ def test_dedupe_storyboard_video_clips_replaces_llm_duplicate_broll(tmp_path):
     )
     pack = MaterialPack(topic_id="topic_1", assets=[first, replacement])
 
-    result = _dedupe_storyboard_video_clips(storyboard, pack)
+    result = _dedupe_storyboard_video_clips(storyboard, pack, max_parent_reuse=2)
 
     prompts = [shot.visual_prompt for shot in storyboard.shots]
     assert result["deduped_video_replacements"] == 1
@@ -2007,7 +2051,7 @@ def test_dedupe_storyboard_video_clips_allows_limited_same_parent_variety(tmp_pa
         purpose="reveal: coding assistant workflow",
         local_path=str(local_video),
         status="ready",
-        metadata={**meta, "clip_key": "video:18.00:23.00", "segment_id": "seg_reveal"},
+        metadata={**meta, "clip_key": "video:18.00:23.00", "segment_id": "seg_reveal", "start_seconds": 18.0, "end_seconds": 23.0},
     )
     storyboard = Storyboard(
         script_id="script_1",
@@ -2040,7 +2084,7 @@ def test_dedupe_storyboard_video_clips_allows_limited_same_parent_variety(tmp_pa
     )
     pack = MaterialPack(topic_id="topic_1", assets=[first, same_parent_replacement])
 
-    result = _dedupe_storyboard_video_clips(storyboard, pack)
+    result = _dedupe_storyboard_video_clips(storyboard, pack, max_parent_reuse=2)
 
     assert result["deduped_video_replacements"] == 1
     assert result["deduped_video_demotions"] == 1
@@ -2048,6 +2092,54 @@ def test_dedupe_storyboard_video_clips_allows_limited_same_parent_variety(tmp_pa
     assert '"clip_key": "video:18.00:23.00"' in storyboard.shots[1].visual_prompt
     assert storyboard.shots[2].visual_engine == "blank"
     assert storyboard.shots[2].visual_prompt == "material_gap_hidden_no_real_source"
+
+
+def test_dedupe_storyboard_video_clips_treats_same_source_url_as_same_parent(tmp_path):
+    local_video = tmp_path / "clip.webm"
+    local_video.write_bytes(b"video")
+    first = MaterialAsset(
+        kind="semantic_clip",
+        provider="source:indexed",
+        source_url="https://example.com/same-video",
+        title="same source clip A",
+        local_path=str(local_video),
+        status="ready",
+        metadata={
+            "parent_asset_id": "parent_a",
+            "clip_key": "same:0:4",
+            "segment_id": "seg_setup",
+            "start_seconds": 0.0,
+            "end_seconds": 4.0,
+        },
+    )
+    second = MaterialAsset(
+        kind="semantic_clip",
+        provider="source:indexed",
+        source_url="https://example.com/same-video",
+        title="same source clip B",
+        local_path=str(local_video),
+        status="ready",
+        metadata={
+            "parent_asset_id": "parent_b",
+            "clip_key": "same:5:9",
+            "segment_id": "seg_reveal",
+            "start_seconds": 5.0,
+            "end_seconds": 9.0,
+        },
+    )
+    storyboard = Storyboard(
+        script_id="script_1",
+        shots=[
+            Shot(shot_id="shot_a", segment_id="seg_setup", order=1, duration=4, visual_engine="broll", visual_prompt=_open_video_prompt_from_asset(first)),
+            Shot(shot_id="shot_b", segment_id="seg_reveal", order=2, duration=4, visual_engine="broll", visual_prompt=_open_video_prompt_from_asset(second)),
+        ],
+    )
+
+    result = _dedupe_storyboard_video_clips(storyboard, MaterialPack(topic_id="topic_1", assets=[first, second]), max_parent_reuse=1)
+
+    assert result["deduped_video_demotions"] == 1
+    assert storyboard.shots[0].visual_engine == "broll"
+    assert storyboard.shots[1].visual_engine == "blank"
 
 
 def test_dedupe_storyboard_screenshots_replaces_repeated_source_cards(tmp_path):

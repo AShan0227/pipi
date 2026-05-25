@@ -93,11 +93,12 @@ def test_story_package_marks_covered_partial_and_backfill_needs(tmp_path):
 
     by_segment = {need["segment_id"]: need for need in package["visual_needs"]}
     assert by_segment["seg_setup"]["coverage_status"] == "covered"
-    assert by_segment["seg_data"]["coverage_status"] == "covered"
+    assert by_segment["seg_data"]["coverage_status"] == "missing"
     assert by_segment["seg_reveal"]["coverage_status"] == "missing"
-    assert package["material_coverage"]["missing"] == 1
-    assert package["material_backfill_requests"][0]["segment_id"] == "seg_reveal"
-    assert package["material_backfill_requests"][0]["source_urls"] == []
+    assert package["material_coverage"]["missing"] == 2
+    request_by_segment = {row["segment_id"]: row for row in package["material_backfill_requests"]}
+    assert request_by_segment["seg_reveal"]["source_urls"] == []
+    assert request_by_segment["seg_data"]["segment_id"] == "seg_data"
     assert package["ai_video_placeholders"][0]["enabled"] is False
 
     state.story_package = package

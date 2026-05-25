@@ -34,10 +34,13 @@ _WHISPERX_MODEL_KEY = None
 _WHISPERX_ALIGN_MODEL = None
 _WHISPERX_ALIGN_KEY = None
 _WHISPERX_LOCK = None
+_FUNASR_PIPELINE = None
+_FUNASR_PIPELINE_KEY = None
+_FUNASR_LOCK = None
 
 
 def _lock(name: str):
-    global _FASTER_LOCK, _STABLE_LOCK, _WHISPERX_LOCK
+    global _FASTER_LOCK, _STABLE_LOCK, _WHISPERX_LOCK, _FUNASR_LOCK
     from threading import Lock
 
     if name == "faster":
@@ -48,6 +51,10 @@ def _lock(name: str):
         if _STABLE_LOCK is None:
             _STABLE_LOCK = Lock()
         return _STABLE_LOCK
+    if name == "funasr":
+        if _FUNASR_LOCK is None:
+            _FUNASR_LOCK = Lock()
+        return _FUNASR_LOCK
     if _WHISPERX_LOCK is None:
         _WHISPERX_LOCK = Lock()
     return _WHISPERX_LOCK
@@ -292,6 +299,135 @@ def _whisperx_result_words(result: dict[str, Any]) -> list[dict[str, Any]]:
     return _clean_words(words)
 
 
+def _get_funasr_pipeline(options: dict[str, Any] | None = None):
+    global _FUNASR_PIPELINE, _FUNASR_PIPELINE_KEY
+    options = dict(options or {})
+    key = (
+        str(options.get("model") or "paraformer-zh"),
+        str(options.get("vad_model") or "fsmn-vad"),
+        str(options.get("punc_model") or "ct-punc"),
+        bool(options.get("disable_update", True)),
+    )
+    if _FUNASR_PIPELINE is not None and _FUNASR_PIPELINE_KEY == key:
+        return _FUNASR_PIPELINE
+    with _lock("funasr"):
+        if _FUNASR_PIPELINE is not None and _FUNASR_PIPELINE_KEY == key:
+            return _FUNASR_PIPELINE
+        from funasr import AutoModel
+
+        kwargs = {
+            "model": key[0],
+            "vad_model": key[1],
+            "punc_model": key[2],
+            "disable_update": key[3],
+        }
+        device = str(options.get("device") or "").strip()
+        if device:
+            kwargs["device"] = device
+        _FUNASR_PIPELINE = AutoModel(**kwargs)
+        _FUNASR_PIPELINE_KEY = key
+        return _FUNASR_PIPELINE
+
+
+def _funasr_sentence_words(text: str, duration_s: float) -> list[dict[str, Any]]:
+    """Fallback word timings when FunASR returns text but no timestamp list."""
+    import re
+
+    tokens = [tok for tok in re.findall(r"[A-Za-z0-9.+-]+|[\u4e00-\u9fff]+|.", text) if tok.strip()]
+    tokens = [tok for tok in tokens if not re.fullmatch(r"[，。！？、：；,.!?;:]+", tok)]
+    if not tokens:
+        return []
+    weights = [max(1, len(tok)) for tok in tokens]
+    total = max(1, sum(weights))
+    cursor = 0.0
+    out: list[dict[str, Any]] = []
+    for token, weight in zip(tokens, weights):
+        span = max(0.08, duration_s * weight / total)
+        out.append({"word": token, "start": cursor, "end": min(duration_s, cursor + span)})
+        cursor += span
+    return out
+
+
+def _funasr_result_words(result: Any, audio_path: str) -> list[dict[str, Any]]:
+    records = result if isinstance(result, list) else [result]
+    words: list[dict[str, Any]] = []
+    text_fragments: list[str] = []
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        text = str(record.get("text") or record.get("sentence") or "")
+        if text:
+            text_fragments.append(text)
+        timestamp = record.get("timestamp") or record.get("timestamps") or []
+        for item in timestamp or []:
+            if isinstance(item, dict):
+                words.append({
+                    "word": item.get("word") or item.get("text") or "",
+                    "start": float(item.get("start") or 0) / (1000 if float(item.get("start") or 0) > 100 else 1),
+                    "end": float(item.get("end") or 0) / (1000 if float(item.get("end") or 0) > 100 else 1),
+                })
+            elif isinstance(item, (list, tuple)) and len(item) >= 2:
+                # FunASR sentence timestamps are often [start_ms, end_ms]. Keep
+                # them as text spans; subtitle.py will remap authored text later.
+                start = float(item[0])
+                end = float(item[1])
+                if start > 100 or end > 100:
+                    start /= 1000
+                    end /= 1000
+                words.append({"word": text or "句子", "start": start, "end": end})
+    cleaned = _clean_words(words)
+    if cleaned:
+        return cleaned
+    if text_fragments:
+        duration_s = _audio_duration_seconds(audio_path)
+        return _clean_words(_funasr_sentence_words("".join(text_fragments), duration_s))
+    return []
+
+
+def _audio_duration_seconds(audio_path: str) -> float:
+    import json
+    import subprocess
+
+    proc = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "json",
+            audio_path,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    if proc.returncode != 0:
+        return 3.0
+    try:
+        return max(0.1, float(json.loads(proc.stdout).get("format", {}).get("duration") or 3.0))
+    except Exception:
+        return 3.0
+
+
+def funasr_words(
+    audio_path: str,
+    *,
+    language: str | None,
+    options: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    del language
+    options = dict(options or {})
+    model = _get_funasr_pipeline(options)
+    kwargs: dict[str, Any] = {"input": audio_path}
+    batch_size_s = options.get("batch_size_s")
+    if batch_size_s is not None:
+        kwargs["batch_size_s"] = batch_size_s
+    result = model.generate(**kwargs)
+    return _funasr_result_words(result, audio_path)
+
+
 def whisperx_words(
     audio_path: str,
     *,
@@ -325,7 +461,7 @@ def _backend_order(backend: str, fallback_backend: str | None) -> list[str]:
     backend = (backend or "faster_whisper").strip().lower()
     fallback_backend = (fallback_backend or "faster_whisper").strip().lower()
     if backend == "auto":
-        order = ["stable_ts", "whisperx", "faster_whisper"]
+        order = ["stable_ts", "funasr", "whisperx", "faster_whisper"]
     else:
         order = [backend]
     if fallback_backend and fallback_backend not in order and fallback_backend != "none":
@@ -357,6 +493,7 @@ def align_word_timestamps(
     compute_type: str = "int8",
     stable_ts_options: dict[str, Any] | None = None,
     whisperx_options: dict[str, Any] | None = None,
+    funasr_options: dict[str, Any] | None = None,
 ) -> AlignmentResult:
     attempts: list[dict[str, Any]] = []
     for name in _backend_order(backend, fallback_backend):
@@ -399,6 +536,16 @@ def align_word_timestamps(
                     timeout_seconds,
                 )
                 normalized_name = "whisperx"
+            elif name == "funasr":
+                words = _run_with_timeout(
+                    lambda: funasr_words(
+                        audio_path,
+                        language=language,
+                        options=funasr_options,
+                    ),
+                    timeout_seconds,
+                )
+                normalized_name = "funasr"
             else:
                 attempts.append({"backend": name, "ok": False, "error": "unknown backend"})
                 continue

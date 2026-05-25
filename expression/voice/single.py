@@ -15,11 +15,24 @@ import shutil
 import subprocess
 import time
 import wave
+from typing import Any
 
 DEFAULT_VOICE = "zh-CN-YunjianNeural"
 DEFAULT_RATE = "+10%"
 DEFAULT_PITCH = "+0Hz"
 DEFAULT_EN_VOICE = "en-US-GuyNeural"
+_LAST_SYNTH_METADATA: dict[str, dict[str, Any]] = {}
+
+
+def _store_synthesis_metadata(out_path: str, metadata: dict[str, Any]) -> None:
+    path = str(Path(out_path))
+    _LAST_SYNTH_METADATA[path] = dict(metadata)
+    _LAST_SYNTH_METADATA[str(Path(path).with_suffix(".mp3"))] = dict(metadata)
+
+
+def last_synthesis_metadata(out_path: str) -> dict[str, Any]:
+    """Return metadata emitted by the most recent local TTS call for a path."""
+    return dict(_LAST_SYNTH_METADATA.get(str(Path(out_path)), {}))
 
 
 def _offset_percent(value: str, delta: float) -> str:
@@ -63,23 +76,29 @@ def _english_ratio(text: str) -> float:
 
 def language_for_tts(text: str) -> str:
     ratio = _english_ratio(text)
+    cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
+    if cjk > 0:
+        if ratio >= 0.18:
+            return "mixed"
+        return "zh"
     if ratio >= 0.72:
         return "en"
-    if ratio >= 0.18:
-        return "mixed"
     return "zh"
 
 
 def target_language_for_tts(text: str, state=None) -> str:
+    inferred = language_for_tts(text)
     if state is not None:
         try:
             from core.language import content_language
             run_language = content_language(state)
+            if run_language == "en" and inferred != "en":
+                return inferred
             if run_language in {"en", "zh"}:
                 return run_language
         except Exception:
             pass
-    return language_for_tts(text)
+    return inferred
 
 
 def synth_single(text: str, out_path: str, state=None, segment=None, *, preprocessed: bool = False) -> float:
@@ -197,7 +216,43 @@ def _macos_say_synth(text: str, out_path: str, state=None, *, rate: str = "+0%")
         pass
     if proc.returncode != 0 or not out_file.exists() or out_file.stat().st_size < 1024:
         raise RuntimeError(f"macOS say ffmpeg convert failed: {proc.stderr[:240]}")
-    return _audio_duration(str(out_file), str(out_file))
+    duration = _audio_duration(str(out_file), str(out_file))
+    _store_synthesis_metadata(out_path, {
+        "duration": duration,
+        "word_timestamps": [],
+        "word_timestamp_source": "duration_fallback",
+        "alignment_backend": "macos_say",
+    })
+    return duration
+
+
+def _edge_time_to_seconds(value: object) -> float:
+    try:
+        raw = float(value or 0.0)
+    except Exception:
+        return 0.0
+    # edge-tts currently reports offsets/durations in 100ns ticks. Keep a small
+    # compatibility guard in case a future version switches to seconds.
+    if raw > 10_000:
+        return raw / 10_000_000.0
+    return raw
+
+
+def _normalize_edge_word_boundary(chunk: dict[str, Any]) -> dict[str, Any] | None:
+    text = str(chunk.get("text") or "").strip()
+    if not text:
+        return None
+    start = _edge_time_to_seconds(chunk.get("offset"))
+    duration = max(0.0, _edge_time_to_seconds(chunk.get("duration")))
+    end = start + duration
+    if end <= start:
+        end = start + 0.08
+    return {
+        "word": text,
+        "start": round(max(0.0, start), 3),
+        "end": round(max(0.0, end), 3),
+        "source": "edge_word_boundary",
+    }
 
 
 def _edge_synth(text: str, voice: str, rate: str, pitch: str, out_path: str) -> float:
@@ -206,9 +261,24 @@ def _edge_synth(text: str, voice: str, rate: str, pitch: str, out_path: str) -> 
     if out_mp3.endswith(".wav"):
         out_mp3 = out_mp3[:-4] + ".mp3"
 
-    async def _run(try_voice: str):
-        com = edge_tts.Communicate(text=text, voice=try_voice, rate=rate, pitch=pitch)
-        await com.save(out_mp3)
+    async def _run(try_voice: str) -> list[dict[str, Any]]:
+        com = edge_tts.Communicate(
+            text=text,
+            voice=try_voice,
+            rate=rate,
+            pitch=pitch,
+            boundary="WordBoundary",
+        )
+        boundaries: list[dict[str, Any]] = []
+        with open(out_mp3, "wb") as audio_file:
+            async for chunk in com.stream():
+                chunk_type = chunk.get("type")
+                if chunk_type == "audio":
+                    audio_file.write(chunk.get("data", b""))
+                elif chunk_type == "WordBoundary":
+                    if boundary := _normalize_edge_word_boundary(chunk):
+                        boundaries.append(boundary)
+        return boundaries
 
     fallback_voices = [
         voice,
@@ -219,15 +289,18 @@ def _edge_synth(text: str, voice: str, rate: str, pitch: str, out_path: str) -> 
     voices = list(dict.fromkeys(fallback_voices))
     max_attempts = max(1, int(os.getenv("PIPI_TTS_MAX_ATTEMPTS", "3")))
     last_error: Exception | None = None
+    word_boundaries: list[dict[str, Any]] = []
+    used_voice = voice
     for attempt in range(max_attempts):
         try_voice = voices[min(attempt, len(voices) - 1)]
         try:
             out_file = Path(out_mp3)
             if out_file.exists():
                 out_file.unlink()
-            asyncio.run(_run(try_voice))
+            word_boundaries = asyncio.run(_run(try_voice))
             if not out_file.exists() or out_file.stat().st_size < 1024:
                 raise RuntimeError(f"No audio was received from edge-tts voice={try_voice}")
+            used_voice = try_voice
             last_error = None
             break
         except Exception as e:
@@ -244,7 +317,20 @@ def _edge_synth(text: str, voice: str, rate: str, pitch: str, out_path: str) -> 
             capture_output=True, check=True,
         )
 
-    return _audio_duration(out_path, out_mp3)
+    duration = _audio_duration(out_path, out_mp3)
+    usable_boundaries = [
+        item for item in word_boundaries
+        if float(item.get("end") or 0.0) <= duration + 0.5
+    ]
+    _store_synthesis_metadata(out_path, {
+        "duration": duration,
+        "word_timestamps": usable_boundaries,
+        "word_timestamp_source": "tts_native" if usable_boundaries else "duration_fallback",
+        "alignment_backend": "edge_word_boundary" if usable_boundaries else "edge",
+        "voice": used_voice,
+        "boundary_count": len(usable_boundaries),
+    })
+    return duration
 
 
 def _audio_duration(preferred_path: str, mp3_path: str) -> float:

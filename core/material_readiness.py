@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from core.material_source_router import is_director_eligible
 from core.state import MaterialAsset, PipiState
 
 
@@ -36,7 +37,19 @@ def ready_visual_assets(state: PipiState) -> list[MaterialAsset]:
         if asset.kind in READY_VISUAL_KINDS
         and asset.status == "ready"
         and _local_file_ready(asset)
+        and is_director_eligible(asset, default=True)
     ]
+
+
+def _video_parent_key(asset: MaterialAsset) -> str:
+    meta = asset.metadata or {}
+    return str(
+        meta.get("parent_asset_id")
+        or meta.get("source_video_id")
+        or asset.source_url
+        or asset.local_path
+        or asset.asset_id
+    ).strip().lower()
 
 
 def summarize_material_readiness(state: PipiState) -> dict[str, Any]:
@@ -65,11 +78,19 @@ def summarize_material_readiness(state: PipiState) -> dict[str, Any]:
         for asset in visual_assets
         if asset.source_url and asset.source_url.strip()
     }
+    ready_videos = [asset for asset in visual_assets if asset.kind in READY_VIDEO_KINDS]
+    ready_screenshots = [asset for asset in visual_assets if asset.kind in READY_SCREENSHOT_KINDS]
+    unique_video_parents = {
+        key for asset in ready_videos
+        if (key := _video_parent_key(asset))
+    }
     return {
         "ready_visual_assets": len(visual_assets),
-        "ready_gate_assets": len(visual_assets) + len(animations),
-        "ready_videos": sum(1 for asset in visual_assets if asset.kind in READY_VIDEO_KINDS),
-        "ready_screenshots": sum(1 for asset in visual_assets if asset.kind in READY_SCREENSHOT_KINDS),
+        "ready_gate_assets": len(visual_assets),
+        "ready_videos": len(ready_videos),
+        "ready_screenshots": len(ready_screenshots),
+        "ready_semantic_clips": sum(1 for asset in ready_videos if asset.kind == "semantic_clip"),
+        "unique_video_parents": len(unique_video_parents),
         "ready_sources": len(ready_source_urls),
         "ready_articles": len(ready_articles),
         "animation_data": len(animations),
@@ -86,11 +107,20 @@ def evaluate_material_gate(state: PipiState) -> dict[str, Any]:
     min_ready_assets = int(cfg.get("min_ready_assets", 2))
     min_ready_videos = int(cfg.get("min_ready_videos", 0))
     min_ready_sources = int(cfg.get("min_ready_sources", 1))
+    min_ready_screenshots = int(cfg.get("min_ready_screenshots", 0))
+    min_unique_video_parents = int(cfg.get("min_unique_video_parents", 0))
+    min_semantic_clips = int(cfg.get("min_semantic_clips", 0))
     reasons: list[str] = []
     if summary["ready_gate_assets"] < min_ready_assets:
         reasons.append(f"ready_gate_assets<{min_ready_assets}")
     if summary["ready_videos"] < min_ready_videos:
         reasons.append(f"ready_videos<{min_ready_videos}")
+    if summary["ready_screenshots"] < min_ready_screenshots:
+        reasons.append(f"ready_screenshots<{min_ready_screenshots}")
+    if summary["unique_video_parents"] < min_unique_video_parents:
+        reasons.append(f"unique_video_parents<{min_unique_video_parents}")
+    if summary["ready_semantic_clips"] < min_semantic_clips:
+        reasons.append(f"ready_semantic_clips<{min_semantic_clips}")
     if summary["ready_sources"] < min_ready_sources:
         reasons.append(f"ready_sources<{min_ready_sources}")
     return {
@@ -100,6 +130,9 @@ def evaluate_material_gate(state: PipiState) -> dict[str, Any]:
         "thresholds": {
             "min_ready_assets": min_ready_assets,
             "min_ready_videos": min_ready_videos,
+            "min_ready_screenshots": min_ready_screenshots,
+            "min_unique_video_parents": min_unique_video_parents,
+            "min_semantic_clips": min_semantic_clips,
             "min_ready_sources": min_ready_sources,
         },
         "summary": summary,

@@ -2,7 +2,7 @@ import sys
 from pathlib import Path
 
 from core.state import PipiState, Shot, Storyboard
-from core.visual_spec import dump_motion_spec, parse_motion_spec, parse_visual_spec
+from core.visual_spec import dump_motion_spec, parse_motion_spec
 from expression.visual import motion_spec
 
 
@@ -18,13 +18,6 @@ def _state(tmp_path, *, motion_renderer=None):
 
 
 def test_motion_spec_engine_falls_back_when_node_command_is_missing(tmp_path, monkeypatch):
-    def fake_html_anim_render(shot, out_path, state):
-        assert parse_visual_spec(shot.visual_prompt) is not None
-        Path(out_path).write_bytes(b"fake mp4")
-        shot.asset_status = "ready_html_anim"
-        return out_path
-
-    monkeypatch.setattr(motion_spec.html_anim, "render", fake_html_anim_render)
     state = _state(
         tmp_path,
         motion_renderer={"enabled": True, "command": "__missing_pipi_motion_renderer__"},
@@ -46,15 +39,24 @@ def test_motion_spec_engine_falls_back_when_node_command_is_missing(tmp_path, mo
     result = motion_spec.render(shot, str(out_path), state)
 
     assert result == str(out_path)
-    assert shot.asset_status == "ready_motion_spec_fallback_html_anim"
+    assert shot.asset_status == "ready_no_material_blank"
     assert out_path.exists()
     assert any(dec.decision_type == "node_renderer_skipped" for dec in state.decisions)
+    assert any(dec.decision_type == "motion_spec_missing_blank" for dec in state.decisions)
 
 
 def test_motion_spec_calls_configured_renderer_when_command_exists_then_falls_back(tmp_path, monkeypatch):
     called = {}
 
     def fake_run(cmd, **kwargs):
+        if cmd and cmd[0] == "ffmpeg":
+            Path(cmd[-1]).write_bytes(b"blank mp4")
+
+            class BlankProc:
+                returncode = 0
+                stderr = ""
+
+            return BlankProc()
         called["cmd"] = cmd
 
         class Proc:
@@ -63,13 +65,7 @@ def test_motion_spec_calls_configured_renderer_when_command_exists_then_falls_ba
 
         return Proc()
 
-    def fake_html_anim_render(shot, out_path, state):
-        Path(out_path).write_bytes(b"fake mp4")
-        shot.asset_status = "ready_html_anim"
-        return out_path
-
     monkeypatch.setattr(motion_spec.subprocess, "run", fake_run)
-    monkeypatch.setattr(motion_spec.html_anim, "render", fake_html_anim_render)
     state = _state(tmp_path, motion_renderer={"enabled": True, "command": sys.executable, "entry": ""})
     shot = Shot(
         segment_id="seg_1",
@@ -84,7 +80,7 @@ def test_motion_spec_calls_configured_renderer_when_command_exists_then_falls_ba
 
     assert called["cmd"][0] == sys.executable
     assert "--spec" in called["cmd"]
-    assert shot.asset_status == "ready_motion_spec_fallback_html_anim"
+    assert shot.asset_status == "ready_no_material_blank"
     assert any("falling back locally" in err.message for err in state.errors)
 
 
@@ -138,6 +134,8 @@ def test_motion_layer_applies_node_renderer_to_existing_material(tmp_path, monke
     assert shot.asset_status == "ready_motion_layer"
     assert shot.asset_path.endswith(".motion.mp4")
     assert "--provider" in called["cmd"]
+    assert "--layer-mode" in called["cmd"]
+    assert called["cmd"][called["cmd"].index("--layer-mode") + 1] == "overlay"
     assert any(dec.decision_type == "motion_layer_applied" for dec in state.decisions)
 
 

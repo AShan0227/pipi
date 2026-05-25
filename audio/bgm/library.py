@@ -13,6 +13,12 @@ from core.state import PipiState
 
 def pick_bgm(state: PipiState) -> str | None:
     """选一首 BGM，返回文件路径"""
+    output_cfg = dict(((state.config or {}).get("output") or {}))
+    for key in ("bgm_path", "music_path"):
+        configured = str(output_cfg.get(key) or "").strip()
+        if configured and Path(configured).expanduser().exists():
+            return str(Path(configured).expanduser().resolve())
+
     lib_dir = Path(state.config.get("data_dir", "./data")) / "library" / "bgm"
     candidates = []
     if lib_dir.exists():

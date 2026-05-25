@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from core.state import PipiState, Segment, Shot
+from core.state import MaterialAsset, PipiState, Segment, Shot
 from core.visual_spec import (
     MotionSpec,
     compact_text,
@@ -21,8 +21,7 @@ from core.visual_spec import (
 
 
 REAL_MATERIAL_ENGINES = {"broll", "clip_search", "screenshot", "screen_capture"}
-GENERATED_MOTION_ENGINES = {"code_video", "image_motion", "freeze_frame", "reaction"}
-MOTION_ELIGIBLE_ENGINES = REAL_MATERIAL_ENGINES | GENERATED_MOTION_ENGINES
+MOTION_ELIGIBLE_ENGINES = REAL_MATERIAL_ENGINES
 _URL_RE = re.compile(r"https?://[^\s)]+")
 _PUNCT_SPLIT_RE = re.compile(r"[，。！？!?；;、：:\s]+")
 
@@ -156,7 +155,146 @@ def _clamp_text(text: object, limit: int) -> str:
     return compact_text(clean, max(1, limit)) if clean else ""
 
 
+def _brand_key(value: object) -> str:
+    raw = str(value or "").strip().lower()
+    return re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "", raw)
+
+
+def _material_path(asset: MaterialAsset) -> str:
+    candidates = [asset.local_path or ""]
+    metadata = asset.metadata if isinstance(asset.metadata, dict) else {}
+    brand_asset = metadata.get("brand_asset")
+    if isinstance(brand_asset, dict):
+        candidates.extend([
+            str(brand_asset.get("normalized_path") or ""),
+            str(brand_asset.get("local_path") or ""),
+        ])
+    for candidate in candidates:
+        raw = str(candidate or "").strip()
+        if not raw:
+            continue
+        path = Path(raw).expanduser()
+        if not path.is_absolute():
+            path = Path.cwd() / path
+        if path.exists():
+            return str(path)
+    return ""
+
+
+def _asset_rank(asset: MaterialAsset) -> int:
+    if asset.kind in {"brand_logo", "brand_icon"}:
+        return 3
+    if asset.kind == "brand_label":
+        return 2
+    return 1
+
+
+def _brand_asset_names(asset: MaterialAsset) -> list[str]:
+    metadata = asset.metadata if isinstance(asset.metadata, dict) else {}
+    brand_asset = metadata.get("brand_asset")
+    names = [asset.asset_id, asset.title, asset.description]
+    if isinstance(brand_asset, dict):
+        names.extend([
+            str(brand_asset.get("asset_id") or ""),
+            str(brand_asset.get("entity_name") or ""),
+            str(brand_asset.get("entity_slug") or ""),
+        ])
+        aliases = brand_asset.get("aliases") or brand_asset.get("alias")
+        if isinstance(aliases, list):
+            names.extend(str(item) for item in aliases)
+    return [name for name in names if _brand_key(name)]
+
+
+def _brand_asset_index(state: PipiState) -> dict[str, MaterialAsset]:
+    pack = state.material_pack
+    if not pack:
+        return {}
+    out: dict[str, MaterialAsset] = {}
+    for asset in pack.assets:
+        metadata = asset.metadata if isinstance(asset.metadata, dict) else {}
+        is_brand = asset.kind in {"brand_label", "brand_logo", "brand_icon"} or isinstance(metadata.get("brand_asset"), dict)
+        if not is_brand or asset.status != "ready" or not _material_path(asset):
+            continue
+        for name in _brand_asset_names(asset):
+            key = _brand_key(name)
+            current = out.get(key)
+            if current is None or _asset_rank(asset) > _asset_rank(current):
+                out[key] = asset
+    return out
+
+
+def _asset_license_status(asset: MaterialAsset) -> str:
+    if asset.license:
+        return str(asset.license)
+    brand_asset = (asset.metadata or {}).get("brand_asset") if isinstance(asset.metadata, dict) else None
+    if isinstance(brand_asset, dict):
+        license_data = brand_asset.get("license")
+        if isinstance(license_data, dict):
+            return str(license_data.get("license_status") or "")
+    return ""
+
+
+def _asset_usage_scope(asset: MaterialAsset) -> list[str]:
+    brand_asset = (asset.metadata or {}).get("brand_asset") if isinstance(asset.metadata, dict) else None
+    if isinstance(brand_asset, dict):
+        license_data = brand_asset.get("license")
+        if isinstance(license_data, dict):
+            scope = license_data.get("usage_scope")
+            if isinstance(scope, list):
+                return [str(item) for item in scope if str(item).strip()]
+    return ["preview"]
+
+
+def _match_brand_layer(layer: dict[str, Any], brand_assets: dict[str, MaterialAsset]) -> MaterialAsset | None:
+    candidates = [
+        layer.get("asset_id"),
+        layer.get("text"),
+        layer.get("id"),
+    ]
+    for candidate in candidates:
+        key = _brand_key(candidate)
+        if key and key in brand_assets:
+            return brand_assets[key]
+    return None
+
+
+def _bind_asset_layers(payload: dict[str, Any], brand_assets: dict[str, MaterialAsset]) -> int:
+    layers = payload.get("asset_layers")
+    if not isinstance(layers, list):
+        payload["asset_layers"] = []
+        return 0
+    if not brand_assets:
+        payload["asset_layers"] = []
+        return 0
+    bound = 0
+    next_layers: list[dict[str, Any]] = []
+    for layer in layers:
+        if not isinstance(layer, dict):
+            continue
+        item = dict(layer)
+        if str(item.get("type") or "") == "brand_icon":
+            asset = _match_brand_layer(item, brand_assets)
+            path = _material_path(asset) if asset else ""
+            if asset and path:
+                item["asset_id"] = asset.asset_id
+                item["path"] = path
+                item["text"] = item.get("text") or asset.title
+                item["license_status"] = _asset_license_status(asset) or item.get("license_status") or ""
+                existing_scope = item.get("usage_scope") if isinstance(item.get("usage_scope"), list) else []
+                item["usage_scope"] = sorted({str(scope) for scope in [*existing_scope, *_asset_usage_scope(asset)] if str(scope).strip()})
+                bound += 1
+                next_layers.append(item)
+            continue
+        # Drop narration-derived text layers. Source-bound highlights/callouts
+        # are represented by focus_rect/callouts/beats instead.
+        if item.get("path"):
+            next_layers.append(item)
+    payload["asset_layers"] = next_layers
+    return bound
+
+
 def _motion_spec_from_plan(
+    state: PipiState,
     shot: Shot,
     segment: Segment | None,
     *,
@@ -173,6 +311,7 @@ def _motion_spec_from_plan(
     payload["visual_spec"] = "pipi.motion.v1"
     payload["source_asset"] = _source_asset_for_shot(shot, segment)
     payload["duration"] = max(float(shot.duration or payload.get("duration") or 0.5), 0.5)
+    _bind_asset_layers(payload, _brand_asset_index(state))
 
     if "transition_in" not in payload or "transition_out" not in payload:
         payload["transition_in"], payload["transition_out"] = _transition_for(index, shot, previous)
@@ -209,20 +348,10 @@ def _motion_spec_from_plan(
 
 
 def _motion_role(shot: Shot, segment: Segment | None) -> tuple[str, str]:
-    text = " ".join([segment.text if segment else "", segment.visual_hint if segment else "", shot.visual_prompt or ""])
-    purpose = str(segment.purpose if segment else "").lower()
-    if purpose == "hook":
-        return "brand_asset_scene", "brand_cover_collision"
     if shot.visual_engine == "screenshot":
         return "source_stage", "source_stage_highlight"
     if shot.visual_engine in {"broll", "clip_search", "screen_capture"}:
         return "asset_focus", "slow_push"
-    if purpose in {"data", "metric", "number"} or (shot.visual_engine == "code_video" and _has_number_signal(text)):
-        return "metric_pop", "metric_icon_hit"
-    if purpose in {"counter", "reveal", "turn", "opinion_turn"}:
-        return "transition_bridge", "glitch_turn_cut"
-    if purpose in {"outro", "takeaway", "punchline", "opinion"}:
-        return "takeaway_pulse", "takeaway_asset_stack"
     return "asset_focus", "evidence_focus"
 
 
@@ -272,8 +401,8 @@ def _transition_for(index: int, shot: Shot, previous: Shot | None) -> tuple[str,
     return "cut", "cut"
 
 
-def _build_motion_spec(shot: Shot, segment: Segment | None, *, index: int, previous: Shot | None, max_text: int) -> MotionSpec:
-    planned = _motion_spec_from_plan(shot, segment, index=index, previous=previous, max_text=max_text)
+def _build_motion_spec(state: PipiState, shot: Shot, segment: Segment | None, *, index: int, previous: Shot | None, max_text: int) -> MotionSpec:
+    planned = _motion_spec_from_plan(state, shot, segment, index=index, previous=previous, max_text=max_text)
     if planned is not None:
         return planned
 
@@ -323,12 +452,14 @@ def run(state: PipiState) -> PipiState:
         )
         return state
 
-    eligible = {str(item) for item in cfg.get("apply_to_engines") or []}
+    eligible = {str(item) for item in cfg.get("apply_to_engines") or []} & MOTION_ELIGIBLE_ENGINES
     max_text = max(0, int(cfg.get("max_screen_text_chars", 8)))
     segments = _segment_by_id(state)
     specs: list[dict[str, Any]] = []
     previous: Shot | None = None
     designed = 0
+    asset_layer_count = 0
+    bound_asset_layer_count = 0
 
     for index, shot in enumerate(sorted(state.storyboard.shots, key=lambda item: item.order)):
         if shot.visual_engine not in eligible:
@@ -336,7 +467,7 @@ def run(state: PipiState) -> PipiState:
             continue
         segment = segments.get(shot.segment_id)
         try:
-            spec = _build_motion_spec(shot, segment, index=index, previous=previous, max_text=max_text)
+            spec = _build_motion_spec(state, shot, segment, index=index, previous=previous, max_text=max_text)
         except Exception as exc:
             state.add_error(
                 agent="motion_designer",
@@ -350,6 +481,9 @@ def run(state: PipiState) -> PipiState:
         shot.transition_out = spec.transition_out
         if bool(cfg.get("subtitle_safe", True)) and shot.visual_engine in REAL_MATERIAL_ENGINES:
             shot.caption_overlay = ""
+        brand_layers = [layer for layer in spec.asset_layers if layer.type == "brand_icon"]
+        asset_layer_count += len(brand_layers)
+        bound_asset_layer_count += sum(1 for layer in brand_layers if layer.path)
         specs.append(
             {
                 "shot_id": shot.shot_id,
@@ -375,6 +509,8 @@ def run(state: PipiState) -> PipiState:
             "designed": designed,
             "total_shots": len(state.storyboard.shots),
             "eligible_engines": sorted(eligible),
+            "brand_asset_layers": asset_layer_count,
+            "bound_brand_asset_layers": bound_asset_layer_count,
             "report": "motion_design_specs.json" if cfg.get("write_report", True) else "",
         },
         rationale="把已选真实素材/数据镜头翻译成结构化 MotionSpec，供 Remotion/Revideo/Motion Canvas/FFmpeg 执行，避免文本直接驱动丑卡片。",

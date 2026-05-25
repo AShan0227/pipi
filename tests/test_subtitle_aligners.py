@@ -59,6 +59,29 @@ def test_alignment_auto_prefers_refine_backend(monkeypatch):
     assert result.words[0]["word"] == "Claude"
 
 
+def test_alignment_funasr_backend_is_available_through_common_contract(monkeypatch):
+    calls = []
+
+    def ok_funasr(*args, **kwargs):
+        calls.append(kwargs.get("options"))
+        return [{"word": "字幕断句", "start": 0.1, "end": 0.8}]
+
+    monkeypatch.setattr(subtitle_aligners, "funasr_words", ok_funasr)
+
+    result = align_word_timestamps(
+        "/tmp/a.wav",
+        backend="funasr",
+        fallback_backend="none",
+        language="zh",
+        timeout_seconds=2,
+        funasr_options={"model": "paraformer-zh"},
+    )
+
+    assert result.backend == "funasr"
+    assert result.words == [{"word": "字幕断句", "start": 0.1, "end": 0.8}]
+    assert calls == [{"model": "paraformer-zh"}]
+
+
 def test_alignment_unknown_backend_returns_empty_attempt():
     result = align_word_timestamps(
         "/tmp/a.wav",

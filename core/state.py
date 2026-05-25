@@ -185,6 +185,34 @@ class Segment(BaseModel):
     claim_lineage: ClaimLineage | None = None
 
 
+class ScriptActionUnit(BaseModel):
+    """A phrase/action-level alignment unit inside one script segment.
+
+    Segment remains the production backbone. Action units let the editor bind
+    visual material to a short semantic beat such as setup, evidence, counter,
+    or takeaway without cutting all video at word-level granularity.
+    """
+    unit_id: str = Field(default_factory=lambda: new_id("act_"))
+    segment_id: str
+    order: int
+    purpose: str = "explain"                    # hook/setup/evidence/counter/takeaway/action...
+    text: str = ""
+    keywords: list[str] = Field(default_factory=list)
+    preferred_material_types: list[str] = Field(default_factory=list)
+    visual_intent: str = ""
+    start_ms: int = 0                            # absolute timeline start
+    end_ms: int = 0                              # absolute timeline end
+    relative_start_ms: int = 0                   # within segment
+    relative_end_ms: int = 0                     # within segment
+    duration_ms: int = 0
+    timing_source: str = "duration_fallback"     # tts_native/forced_alignment/asr_word_timestamps/duration_fallback
+    alignment_priority: int = 4                  # lower is better; mirrors timing_source priority
+    source: str = "segment_alignment"
+    evidence_ids: list[str] = Field(default_factory=list)
+    material_ids: list[str] = Field(default_factory=list)
+    source_urls: list[str] = Field(default_factory=list)
+
+
 class Script(BaseModel):
     """完整脚本"""
     script_id: str = Field(default_factory=lambda: new_id("scr_"))
@@ -246,6 +274,7 @@ class Shot(BaseModel):
     duration: float
     visual_engine: str                           # code_video/ai_gen/comfy_image/broll/clip_search...
     visual_prompt: str = ""                      # 给生成器的描述
+    action_unit_id: str | None = None            # 脚本级 phrase/action unit（不是素材内部 scene/action unit）
     motion_prompt_plan: dict[str, Any] = Field(default_factory=dict)  # 动效提示词规划：从口播/素材/节奏点扩写出的高级动效 JSON
     motion_spec: dict[str, Any] = Field(default_factory=dict)  # 动效导演输出：给 Remotion/Revideo/Motion Canvas/FFmpeg 的结构化规格
     asset_path: str | None = None                # 渲染后的素材路径
@@ -288,6 +317,8 @@ class VoiceClip(BaseModel):
     audio_path: str
     duration: float
     word_timestamps: list[dict] = Field(default_factory=list)
+    word_timestamp_source: str = ""              # tts_native/forced_alignment/asr_word_timestamps/duration_fallback
+    alignment_backend: str = ""                  # edge_boundary/whisperx/stable_ts/faster_whisper/funasr...
 
 
 # ============== 渲染输出 ==============
@@ -395,6 +426,7 @@ class PipiState(BaseModel):
     audience_predictions: list[CommentPrediction] = Field(default_factory=list)
     hook_edits: list[HookEdit] = Field(default_factory=list)
     final_script: Script | None = None
+    action_units: list[ScriptActionUnit] = Field(default_factory=list)
     segment_contracts: list[dict[str, Any]] = Field(default_factory=list)
     storyboard: Storyboard | None = None
     voice_clips: list[VoiceClip] = Field(default_factory=list)

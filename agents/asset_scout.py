@@ -7,7 +7,10 @@ reference-label assets, never unclear scraped logos.
 """
 from __future__ import annotations
 
+import hashlib
+import html
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +34,63 @@ def _config(state: PipiState) -> dict[str, Any]:
     cfg.setdefault("max_entities", 8)
     cfg.setdefault("providers", ["reference_label", "official", "simple_icons"])
     cfg.setdefault("append_safe_reference_assets", True)
+    cfg.setdefault("manual_assets", [])
     return cfg
+
+
+def _cache_root(state: PipiState) -> Path:
+    return Path(state.config.get("cache_dir", "./data/cache") if isinstance(state.config, dict) else "./data/cache") / "brand_assets"
+
+
+def _safe_slug(value: str) -> str:
+    slug = re.sub(r"[^a-z0-9._-]+", "-", str(value or "").strip().lower())
+    return re.sub(r"-{2,}", "-", slug).strip("-._") or "brand"
+
+
+def _initials(name: str) -> str:
+    clean = re.sub(r"[^A-Za-z0-9\u4e00-\u9fff ]+", " ", str(name or "")).strip()
+    if not clean:
+        return "AI"
+    words = [part for part in clean.split() if part]
+    if len(words) >= 2 and all(re.match(r"^[A-Za-z]", part) for part in words[:2]):
+        return "".join(part[0] for part in words[:2]).upper()
+    if re.match(r"^[A-Za-z]", clean):
+        return clean[:2].upper()
+    return clean[:1]
+
+
+def _accent_for_slug(slug: str) -> str:
+    palette = ["#2F5BFF", "#0EA5E9", "#14B8A6", "#7C3AED", "#EAB308", "#F97316"]
+    digest = hashlib.sha1(slug.encode("utf-8")).hexdigest()
+    return palette[int(digest[:2], 16) % len(palette)]
+
+
+def _write_reference_label_svg(state: PipiState, asset: BrandAsset) -> BrandAsset:
+    """Create a publish-safe local SVG label for a brand entity."""
+
+    slug = _safe_slug(asset.entity_slug or asset.entity_name)
+    out_dir = _cache_root(state) / slug
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / "reference_label.svg"
+    name = asset.entity_name or asset.entity_slug or "AI"
+    initials = _initials(name)
+    accent = _accent_for_slug(slug)
+    svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#ffffff"/>
+  <rect x="18" y="18" width="476" height="476" rx="96" fill="none" stroke="{accent}" stroke-width="18" opacity="0.18"/>
+  <circle cx="256" cy="230" r="146" fill="{accent}" opacity="0.10"/>
+  <text x="256" y="278" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="148" font-weight="900" fill="{accent}">{html.escape(initials)}</text>
+  <text x="256" y="406" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="42" font-weight="800" fill="#111827">{html.escape(name[:18])}</text>
+</svg>
+"""
+    out_path.write_text(svg, encoding="utf-8")
+    return asset.model_copy(
+        update={
+            "local_path": str(out_path),
+            "normalized_path": str(out_path),
+            "mime_type": "image/svg+xml",
+        }
+    )
 
 
 def _collect_text_blocks(state: PipiState) -> list[tuple[str, str]]:
@@ -92,6 +151,54 @@ def _asset_candidates(entity: BrandEntity, providers: list[str]) -> list[BrandAs
     return assets
 
 
+def _manual_asset_candidates(state: PipiState, rows: list[Any]) -> list[BrandAsset]:
+    out: list[BrandAsset] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("name") or row.get("entity_name") or row.get("slug") or "").strip()
+        slug = _safe_slug(str(row.get("slug") or name))
+        local_path = str(row.get("path") or row.get("local_path") or "").strip()
+        if not name or not local_path:
+            continue
+        path = Path(local_path).expanduser()
+        if not path.is_absolute():
+            path = Path.cwd() / path
+        asset = BrandAsset(
+            asset_id=str(row.get("asset_id") or f"brand_{slug}_{row.get('kind', 'logo')}_manual"),
+            entity_slug=slug,
+            entity_name=name,
+            kind=str(row.get("kind") or "logo"),
+            provider=str(row.get("provider") or "manual"),
+            local_path=str(path),
+            normalized_path=str(path),
+            mime_type=str(row.get("mime_type") or ""),
+            license={
+                "license_status": str(row.get("license_status") or "manual_approved"),
+                "license_name": str(row.get("license_name") or "Manual approved asset"),
+                "license_url": str(row.get("license_url") or ""),
+                "source_url": str(row.get("source_url") or ""),
+                "guidelines_url": str(row.get("guidelines_url") or ""),
+                "attribution": str(row.get("attribution") or name),
+                "usage_scope": list(row.get("usage_scope") or ["preview", "publish"]),
+                "commercial_allowed": bool(row.get("commercial_allowed", True)),
+                "transform_allowed": bool(row.get("transform_allowed", False)),
+                "requires_attribution": bool(row.get("requires_attribution", False)),
+                "trademark_notice": str(row.get("trademark_notice") or "Manually approved for this PIPI workspace."),
+            },
+            metadata={"manual_asset": True, **(row.get("metadata") if isinstance(row.get("metadata"), dict) else {})},
+        )
+        if Path(asset.local_path).exists():
+            out.append(asset)
+        else:
+            state.add_error(
+                agent="asset_scout",
+                severity="warning",
+                message=f"manual brand asset missing on disk: {asset.local_path}",
+            )
+    return out
+
+
 def _manifest(state: PipiState, entities: list[BrandEntity], assets: list[BrandAsset], *, shadow_mode: bool) -> dict[str, Any]:
     by_provider: dict[str, int] = {}
     by_license: dict[str, int] = {}
@@ -144,6 +251,7 @@ def _append_reference_assets(state: PipiState, assets: list[BrandAsset]) -> int:
     existing = {asset.asset_id for asset in state.material_pack.assets}
     added = 0
     for asset in safe_assets:
+        asset = _write_reference_label_svg(state, asset)
         if asset.asset_id in existing:
             continue
         state.material_pack.assets.append(
@@ -155,6 +263,7 @@ def _append_reference_assets(state: PipiState, assets: list[BrandAsset]) -> int:
                 title=asset.entity_name or asset.entity_slug,
                 description="Neutral generated text label for brand-aware motion layers.",
                 purpose="brand_asset_reference",
+                local_path=asset.normalized_path or asset.local_path,
                 status="ready",
                 license=asset.license.license_status,
                 attribution=asset.license.attribution or asset.entity_name,
@@ -163,6 +272,46 @@ def _append_reference_assets(state: PipiState, assets: list[BrandAsset]) -> int:
                     "brand_asset": asset.model_dump(mode="json"),
                     "publish_safe": True,
                     "copyright_strategy": "reference_label_only",
+                },
+            )
+        )
+        added += 1
+    return added
+
+
+def _append_publish_safe_file_assets(state: PipiState, assets: list[BrandAsset]) -> int:
+    safe_assets = [
+        asset for asset in assets
+        if asset.kind in {"logo", "icon"} and asset.local_path and can_use_asset(asset, "publish")
+    ]
+    if not safe_assets:
+        return 0
+    if state.material_pack is None:
+        topic_id = state.selected_topic.topic_id if state.selected_topic else "unknown"
+        state.material_pack = MaterialPack(topic_id=topic_id)
+    existing = {asset.asset_id for asset in state.material_pack.assets}
+    added = 0
+    for asset in safe_assets:
+        if asset.asset_id in existing:
+            continue
+        state.material_pack.assets.append(
+            MaterialAsset(
+                asset_id=asset.asset_id,
+                kind=f"brand_{asset.kind}",
+                provider=f"asset_scout:{asset.provider}",
+                source_url=asset.license.source_url,
+                title=asset.entity_name or asset.entity_slug,
+                description="Publish-safe brand visual asset approved for MotionSpec asset layers.",
+                purpose="brand_asset_visual",
+                local_path=asset.normalized_path or asset.local_path,
+                status="ready",
+                license=asset.license.license_status,
+                attribution=asset.license.attribution or asset.entity_name,
+                mime_type=asset.mime_type,
+                metadata={
+                    "brand_asset": asset.model_dump(mode="json"),
+                    "publish_safe": True,
+                    "copyright_strategy": "manual_or_policy_approved",
                 },
             )
         )
@@ -188,6 +337,15 @@ def run(state: PipiState) -> PipiState:
     assets: list[BrandAsset] = []
     for entity in entities:
         assets.extend(_asset_candidates(entity, providers))
+    assets.extend(_manual_asset_candidates(state, list(cfg.get("manual_assets") or [])))
+
+    if not shadow_mode and bool(cfg.get("append_safe_reference_assets", True)):
+        assets = [
+            _write_reference_label_svg(state, asset)
+            if asset.kind == "label" and can_use_asset(asset, "publish")
+            else asset
+            for asset in assets
+        ]
 
     manifest = _manifest(state, entities, assets, shadow_mode=shadow_mode)
     report_path: Path | None = None
@@ -197,6 +355,7 @@ def run(state: PipiState) -> PipiState:
     appended = 0
     if not shadow_mode and bool(cfg.get("append_safe_reference_assets", True)):
         appended = _append_reference_assets(state, assets)
+        appended += _append_publish_safe_file_assets(state, assets)
 
     state.add_decision(
         agent="asset_scout",

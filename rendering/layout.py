@@ -291,21 +291,21 @@ def _draw_title_line(
 
 def _fit_title(title: str, draw: ImageDraw.ImageDraw, width: int, height: int, *, max_lines: int = 4):
     title = _clean_title_text(title)
-    for size in (64, 60, 56, 52, 48, 44, 40, 36, 34):
+    for size in (78, 74, 70, 66, 62, 58, 54, 50, 46, 42, 38):
         font = _load_font(size)
         lines = [_clean_title_text(line) for line in _wrap_text(title, font, width, draw)]
-        line_step = int(size * 1.04)
+        line_step = int(size * 1.01)
         widths_ok = all(_text_w(line, font, draw) <= width for line in lines)
         if widths_ok and len(lines) <= max_lines and len(lines) * line_step <= height - 22:
             return font, lines, line_step
-    font = _load_font(34)
+    font = _load_font(38)
     lines = [_clean_title_text(line) for line in _wrap_text(title, font, width, draw)]
     if len(lines) > max_lines:
         lines = lines[:max_lines]
         lines[-1] = _ellipsize_to_width(lines[-1], font, width, draw)
     else:
         lines = [_ellipsize_to_width(line, font, width, draw) for line in lines]
-    return font, lines, int(34 * 1.04)
+    return font, lines, int(38 * 1.01)
 
 
 def _draw_title_block(
@@ -381,12 +381,24 @@ def _draw_frame_overlay(
     _draw_dots(draw, (mx + 12, sub_y0 + 10, mx + mw - 12, sub_y1 - 10), color=(210, 220, 220, 45), step=24)
 
     title_y = rects["title_y"]
-    draw.rounded_rectangle((48, title_y - 12, width - 48, height - 58), radius=14, fill=(20, 22, 24, 216), outline=(255, 255, 255, 38), width=1)
+    panel = (48, title_y - 12, width - 48, height - 58)
+    draw.rounded_rectangle(panel, radius=14, fill=(20, 22, 24, 226), outline=(255, 255, 255, 44), width=1)
+    draw.rectangle((72, title_y + 14, 170, title_y + 22), fill=(*accent, 210))
+    draw.rectangle((184, title_y + 14, 268, title_y + 22), fill=(255, 214, 10, 230))
+    draw.rectangle((282, title_y + 14, 326, title_y + 22), fill=(255, 59, 48, 210))
     if draw_static_title:
-        _draw_title_block(draw, state, x=72, y=title_y + 32, width=width - 144, height=height - title_y - 120)
-    draw.rectangle((72, height - 82, width - 72, height - 72), fill=(*accent, 180))
-    draw.text((76, height - 118), "PIPI", font=_load_font(28), fill=(*accent, 255))
-    draw.text((158, height - 118), "AI NEWS BRIEF", font=_load_font(26), fill=(*text, 185))
+        badge_font = _load_font(28)
+        meta_font = _load_font(24)
+        draw.rounded_rectangle((72, title_y + 34, 210, title_y + 72), radius=19, fill=(255, 214, 10, 230))
+        draw.text((94, title_y + 39), "本期判断", font=badge_font, fill=(5, 8, 10, 255))
+        draw.text((226, title_y + 43), "PIPI SIGNAL", font=meta_font, fill=(*text, 150))
+        draw.rectangle((72, title_y + 88, 80, min(height - 116, title_y + 300)), fill=(*accent, 190))
+        _draw_title_block(draw, state, x=100, y=title_y + 82, width=width - 172, height=height - title_y - 170)
+    draw.rectangle((72, height - 86, width - 72, height - 76), fill=(*accent, 180))
+    draw.rectangle((72, height - 72, width - 180, height - 66), fill=(255, 214, 10, 220))
+    draw.text((76, height - 126), "PIPI", font=_load_font(30), fill=(*accent, 255))
+    draw.text((164, height - 124), "AI NEWS BRIEF", font=_load_font(25), fill=(*text, 185))
+    draw.text((width - 256, height - 124), "SOURCE TO CLIP", font=_load_font(21), fill=(255, 214, 10, 180))
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     img.save(out_path)

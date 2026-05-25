@@ -143,6 +143,11 @@ def test_clean_script_text_preserves_english_spaces_and_repairs_half_tokens():
     assert clean_script_text("再看模型层。社区视频把GPT5.5、DeepSeekV4和Comput") == "再看模型层。社区视频把GPT 5.5、DeepSeek V4和Compute War"
     assert clean_script_text("这条英文来源给了关键背") == "这条英文来源给了关键背景"
     assert clean_script_text("但胜负手已经不只是谁聪") == "但胜负手已经不只是谁聪明"
+    assert clean_script_text("真正要问三件事：执行层在谁手里？日志怎么审计？出事以后") == "真正要问三件事：执行层在谁手里？日志怎么审计？出事以后谁负责"
+    assert clean_script_text("第三，它出错以后") == "第三，它出错以后谁负责"
+    assert clean_script_text("我的判断很简单：下一阶段AI公司拼的不是谁更会聊") == "我的判断很简单：下一阶段AI公司拼的不是谁更会聊，而是谁能进真实业务流"
+    assert clean_script_text("Google更直接，在Gemini API里推Managed Agents。翻成人话：以前你调模型") == "Google更直接，在Gemini API里推Managed Agents。翻成人话：以前你调模型，现在你调的是一整套执行流程"
+    assert clean_script_text("这不是普通的补代码了，这是从Copilot变成reviewer。以前AI像副驾驶") == "这不是普通的补代码了，这是从Copilot变成reviewer。以前AI像副驾驶，现在更像审稿人"
 
 
 def test_clean_script_text_repairs_english_only_spacing_without_chinese_punctuation():
@@ -228,11 +233,12 @@ def test_storyboard_guards_enforce_resolution_and_visual_mix():
     engines = {shot.visual_engine for shot in guarded.shots}
 
     assert guarded.resolution == (1080, 1920)
-    assert "animation" in engines
-    assert len(engines) >= 3
+    assert "animation" not in engines
+    assert "screenshot" in engines
+    assert any(shot.visual_engine in {"blank", "image_motion"} for shot in guarded.shots)
 
 
-def test_storyboard_guards_add_numeric_fact_animation_for_multi_fact_segment():
+def test_storyboard_guards_do_not_add_numeric_fact_cards_for_multi_fact_segment():
     script = Script(
         topic_id="t",
         title="title",
@@ -264,15 +270,9 @@ def test_storyboard_guards_add_numeric_fact_animation_for_multi_fact_segment():
     )
 
     guarded = enforce_storyboard_guards(storyboard, script, None, (1080, 1920))
-    fact_shot = next(
-        shot
-        for shot in guarded.shots
-        if shot.visual_engine == "animation" and json.loads(shot.visual_prompt).get("chart") == "fact_grid"
-    )
-    payload = json.loads(fact_shot.visual_prompt)
-
-    assert payload["chart"] == "fact_grid"
-    assert {fact["label"] for fact in payload["facts"]} >= {"对比次数", "语言数", "模型数"}
+    assert all(shot.visual_engine != "animation" for shot in guarded.shots)
+    assert not any("fact_grid" in (shot.visual_prompt or "") for shot in guarded.shots)
+    assert any(shot.visual_engine in {"screenshot", "blank"} for shot in guarded.shots)
 
 
 def test_storyboard_guards_split_long_source_into_context_visual():

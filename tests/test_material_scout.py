@@ -367,6 +367,62 @@ def test_materialize_video_query_assets_downloads_relevant_candidate(tmp_path, m
     assert assets[0].metadata["rights_note"] == "public_video_candidate_verify_before_publish"
 
 
+def test_youtube_data_api_candidates_are_preferred_before_ytdlp(tmp_path, monkeypatch):
+    item = SourceItem(
+        source="official",
+        url="https://example.com/ai",
+        title="OpenAI agent demo",
+        summary="AI",
+    )
+    topic = Topic(
+        title="OpenAI agent demo",
+        angle="demo",
+        category="demo",
+        source_items=[item],
+        score=TopicScore(total=0.8),
+    )
+    state = PipiState(selected_topic=topic, research_pack=ResearchPack(topic_id=topic.topic_id))
+    monkeypatch.setattr(
+        material_scout,
+        "search_creative_commons_videos",
+        lambda query, count=3, timeout=20: [
+            {
+                "title": "OpenAI agent demo CC",
+                "url": "https://www.youtube.com/watch?v=cc",
+                "channel": "Official-ish",
+                "license": "creativeCommon",
+            }
+        ],
+    )
+
+    assets = material_scout._youtube_cc_video_queries(
+        state,
+        1,
+        cache_dir=tmp_path / "cache",
+        rate_config={"youtube_data_min_interval_seconds": 0},
+    )
+
+    assert assets[0].provider == "youtube-data-api:creative-common"
+    assert assets[0].metadata["youtube_filter"]["videoLicense"] == "creativeCommon"
+    assert assets[0].metadata["candidates"][0]["url"] == "https://www.youtube.com/watch?v=cc"
+
+
+def test_platform_reference_assets_keep_douyin_out_of_publish_mainline():
+    item = SourceItem(
+        source="douyin",
+        url="https://v.douyin.com/example/",
+        title="参考视频",
+        summary="只做风格参考",
+    )
+    topic = Topic(title="参考视频", angle="style", category="reference", source_items=[item], score=TopicScore(total=0.1))
+    state = PipiState(selected_topic=topic, research_pack=ResearchPack(topic_id=topic.topic_id))
+
+    assets = material_scout._platform_reference_assets(state)
+
+    assert assets[0].provider == "douyin:reference"
+    assert assets[0].metadata["reference_only"] is True
+
+
 def test_video_query_filter_rejects_instructional_candidate_for_news_query():
     candidates = material_scout._filter_video_query_candidates(
         "carousel website AI chatbot",

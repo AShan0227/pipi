@@ -18,8 +18,7 @@ from core.visual_spec import compact_text, sanitize_public_text
 
 
 REAL_MATERIAL_ENGINES = {"broll", "clip_search", "screenshot", "screen_capture"}
-GENERATED_MOTION_ENGINES = {"code_video", "image_motion", "freeze_frame", "reaction"}
-ELIGIBLE_ENGINES = REAL_MATERIAL_ENGINES | GENERATED_MOTION_ENGINES
+ELIGIBLE_ENGINES = REAL_MATERIAL_ENGINES
 SCHEMA = "pipi.motion_prompt.v1"
 _URL_RE = re.compile(r"https?://[^\s)]+")
 _PUNCT_RE = re.compile(r"[，。！？!?；;、：:\s]+")
@@ -452,54 +451,20 @@ def _is_takeaway(segment: Segment | None, text: str) -> bool:
 
 def _template_for(shot: Shot, segment: Segment | None) -> str:
     text = " ".join([segment.text if segment else "", segment.visual_hint if segment else "", shot.visual_prompt or ""])
-    purpose = str(segment.purpose if segment else "").lower()
-    brands = _brand_entities(text)
-    if purpose == "hook":
-        return "brand_cover_collision"
-    if _is_compare(text):
-        return "brand_compare_board" if len(brands) >= 1 else "split_compare"
-    if (purpose in {"data", "metric", "number"} or shot.visual_engine == "code_video") and _has_number(text):
-        return "metric_icon_hit"
     if shot.visual_engine == "screenshot":
         return "source_stage_highlight"
-    if _is_sequence(text):
-        return "timeline_snap"
-    if purpose in {"data", "metric", "number"} or (shot.visual_engine == "code_video" and _has_number(text)):
-        return "metric_icon_hit"
-    if purpose in {"counter", "reveal", "turn", "opinion_turn"} and not _is_compare(text):
-        return "mascot_bubble_commentary" if brands else "glitch_turn_cut"
-    if _is_takeaway(segment, text):
-        return "takeaway_asset_stack"
     if shot.visual_engine in {"broll", "clip_search", "screen_capture"}:
+        if _is_compare(text):
+            return "split_compare"
         return "material_slow_push"
-    if _has_number(text):
-        return "metric_icon_hit"
     return "material_slow_push"
 
 
 def _frontier_template_override(template_name: str, *, index: int, text: str, segment: Segment | None, brands: list[str]) -> str:
-    """Guarantee a varied editorial motion package across source-heavy videos."""
-    purpose = str(segment.purpose if segment else "").lower()
-    if template_name == "source_stage_highlight":
+    """Keep production motion as source-preserving polish, not synthetic cards."""
+    if template_name in {"source_stage_highlight", "split_compare", "material_slow_push"}:
         return template_name
-    if (
-        purpose in {"reveal", "counter", "turn", "opinion_turn"}
-        and template_name not in {"brand_cover_collision", "metric_icon_hit", "number_hit"}
-        and (template_name != "brand_compare_board" or not brands)
-    ):
-        return "glitch_turn_cut"
-    if template_name in {"cold_open_flash", "brand_cover_collision", "split_compare", "brand_compare_board", "metric_icon_hit", "number_hit"}:
-        return template_name
-    if template_name == "material_slow_push" and index in {2, 3}:
-        return "brand_compare_board"
-    if template_name == "material_slow_push" and brands:
-        return "mascot_bubble_commentary"
-    if template_name not in {"glitch_turn_cut", "mascot_bubble_commentary"} and (
-        purpose in {"reveal", "counter", "turn", "opinion", "punchline"}
-        or re.search(r"(但|问题|风险|争议|别只|其实|真正|不是)", text or "")
-    ):
-        return "glitch_turn_cut"
-    return template_name
+    return "material_slow_push"
 
 
 def _pace_for(index: int, shot: Shot, segment: Segment | None) -> str:
@@ -574,6 +539,18 @@ def _motion_spec_draft(
 
 
 def _asset_layers_for(template_name: str, brands: list[str], labels: list[str], source: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return only explicit, source-bound asset layers.
+
+    The older planner generated placeholder brand icons, speech bubbles,
+    headline layers and metric badges from narration text. Even when a renderer
+    ignores those fields, leaving them in the contract makes future renderers
+    reintroduce the ugly text-card look. Real icon/SVG overlays should be
+    supplied later by asset_scout with a publish-safe local path.
+    """
+    return []
+
+
+def _legacy_asset_layers_for(template_name: str, brands: list[str], labels: list[str], source: dict[str, Any]) -> list[dict[str, Any]]:
     primary = brands[0] if brands else (labels[0] if labels else source.get("title") or "PIPI")
     secondary = brands[1] if len(brands) > 1 else (labels[1] if len(labels) > 1 else "证据")
     label_1 = labels[0] if labels else "重点"
@@ -657,9 +634,9 @@ def _style_controls(template_name: str, shot: Shot) -> dict[str, str]:
         }
     if template_name in {"source_zoom_scan", "source_stage_highlight"}:
         return {
-            "fit_mode": "contain_blur",
+            "fit_mode": "contain",
             "look": "source_contrast",
-            "camera_motion": "slow_push",
+            "camera_motion": "none",
         }
     if template_name in {"number_hit", "metric_icon_hit", "brand_compare_board"}:
         return {
@@ -681,9 +658,9 @@ def _style_controls(template_name: str, shot: Shot) -> dict[str, str]:
         }
     if shot.visual_engine in {"broll", "clip_search", "screen_capture"}:
         return {
-            "fit_mode": "contain_blur",
+            "fit_mode": "contain",
             "look": "news_clean",
-            "camera_motion": "slow_push",
+            "camera_motion": "none",
         }
     return {
         "fit_mode": "cover",
@@ -801,7 +778,7 @@ def run(state: PipiState) -> PipiState:
         )
         return state
 
-    eligible = {str(item) for item in cfg.get("apply_to_engines") or []}
+    eligible = {str(item) for item in cfg.get("apply_to_engines") or []} & ELIGIBLE_ENGINES
     segments = _segment_by_id(state)
     plans: list[dict[str, Any]] = []
     previous: Shot | None = None

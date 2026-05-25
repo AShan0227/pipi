@@ -18,16 +18,16 @@ def _state():
     )
 
 
-def test_screenshot_gets_evidence_reveal_without_text_overlay():
+def test_screenshot_gets_overlay_reveal_without_moving_source():
     shot = Shot(segment_id="seg", order=1, duration=3.0, visual_engine="screenshot")
 
     vf = motion_effect_filter("fps=30,setsar=1", shot=shot, state=_state(), duration=3.0)
 
-    assert "eq=contrast" in vf
-    assert "scale=w='trunc(1080" in vf
-    assert "crop=1080:1920" in vf
-    assert "rotate=" in vf
     assert "drawbox" in vf
+    assert "scale=w='trunc(1080" not in vf
+    assert "crop=1080:1920" not in vf
+    assert "rotate=" not in vf
+    assert "sin(2*PI*t" not in vf
     assert "drawtext" not in vf
     assert "zoompan" not in vf
 
@@ -56,11 +56,13 @@ def test_synthetic_card_does_not_get_motion_effects():
     assert vf == "fps=30,setsar=1"
 
 
-def test_source_video_gets_slow_drift_not_static_resize():
+def test_source_video_gets_overlay_markers_without_drift():
     shot = Shot(segment_id="seg", order=1, duration=3.0, visual_engine="broll")
 
     vf = motion_effect_filter("fps=30,setsar=1", shot=shot, state=_state(), duration=3.0)
 
-    assert "sin(2*PI*t" in vf
-    assert "rotate=" in vf
+    assert "drawbox" in vf
+    assert "sin(2*PI*t" not in vf
+    assert "rotate=" not in vf
+    assert "scale=w='trunc(1080" not in vf
     assert "zoompan" not in vf

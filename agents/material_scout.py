@@ -27,6 +27,8 @@ import httpx
 from PIL import Image, ImageFilter, ImageStat
 
 from apis.open_media import search_openverse, search_wikimedia
+from apis.youtube_data import search_creative_commons_videos
+from core.material_source_router import route_material_assets
 from core.news_filters import is_suspicious_url
 from core.quality_guards import ensure_research_visual_assets, is_real_url
 from core.state import MaterialAsset, MaterialPack, PipiState
@@ -1172,16 +1174,7 @@ def _probe_video_query_with_runtime(
         return _probe_video_query(query, timeout=timeout)
 
 
-def _video_queries(
-    state: PipiState,
-    max_queries: int,
-    *,
-    precheck: bool = True,
-    timeout: int = 20,
-    cache_dir: Path | None = None,
-    cache_ttl_seconds: int = 86400,
-    rate_config: dict | None = None,
-) -> list[MaterialAsset]:
+def _video_query_pairs(state: PipiState) -> list[tuple[str, str]]:
     topic = state.selected_topic
     pack = state.research_pack
     queries: list[tuple[str, str]] = []
@@ -1197,6 +1190,88 @@ def _video_queries(
         queries.append((_clean_media_query_for_search(topic.title, 90), "选题公开视频片段"))
         for item in topic.source_items[:3]:
             queries.append((_clean_media_query_for_search(item.title, 90), "主来源相关视频"))
+    return queries
+
+
+def _youtube_cc_video_queries(
+    state: PipiState,
+    max_queries: int,
+    *,
+    max_results: int = 3,
+    timeout: int = 20,
+    cache_dir: Path | None = None,
+    cache_ttl_seconds: int = 86400,
+    rate_config: dict | None = None,
+) -> list[MaterialAsset]:
+    """Search YouTube CC candidates before falling back to blind yt-dlp search."""
+    out: list[MaterialAsset] = []
+    seen: set[str] = set()
+    for query, purpose in _video_query_pairs(state):
+        key = query.lower()
+        if not query or key in seen:
+            continue
+        seen.add(key)
+        cache_file = _cache_path(
+            cache_dir,
+            "youtube_cc_video_query",
+            json.dumps({"query": query, "max_results": max_results}, ensure_ascii=False, sort_keys=True),
+        )
+        cached = _read_json_cache(cache_file, cache_ttl_seconds)
+        if isinstance(cached, list):
+            candidates = cached
+        else:
+            with _shared_rate_limit(
+                cache_dir,
+                "youtube_data_api",
+                float((rate_config or {}).get("youtube_data_min_interval_seconds", 1.0)),
+            ):
+                try:
+                    candidates = search_creative_commons_videos(query, count=max_results, timeout=timeout)
+                except Exception:
+                    candidates = []
+            _write_json_cache(cache_file, candidates)
+        candidates = _filter_video_query_candidates(query, candidates)
+        status = "candidate" if candidates else "failed"
+        out.append(
+            MaterialAsset(
+                kind="video_query",
+                provider="youtube-data-api:creative-common",
+                source_url=f"https://www.youtube.com/results?search_query={quote_plus(query)}&sp=EgIwAQ%253D%253D",
+                title=query,
+                description="YouTube Data API 已筛 Creative Commons / embeddable / HD / short；下载仍由 yt-dlp 完成。",
+                purpose=purpose,
+                status=status,
+                license="Creative Commons",
+                metadata={
+                    "query": query,
+                    "candidates": candidates,
+                    "precheck_status": "ready" if candidates else "failed",
+                    "ready_material": False,
+                    "youtube_filter": {
+                        "videoLicense": "creativeCommon",
+                        "videoEmbeddable": True,
+                        "videoDefinition": "high",
+                        "videoDuration": "short",
+                    },
+                },
+            )
+        )
+        if len(out) >= max_queries:
+            break
+    return out
+
+
+def _video_queries(
+    state: PipiState,
+    max_queries: int,
+    *,
+    precheck: bool = True,
+    timeout: int = 20,
+    cache_dir: Path | None = None,
+    cache_ttl_seconds: int = 86400,
+    rate_config: dict | None = None,
+) -> list[MaterialAsset]:
+    queries = _video_query_pairs(state)
 
     out: list[MaterialAsset] = []
     seen: set[str] = set()
@@ -1668,7 +1743,7 @@ def _materialize_video_query_assets(
 
 
 def _download_open_video_asset(asset: MaterialAsset, videos_dir: Path, *, max_mb: int = 80) -> MaterialAsset:
-    if asset.kind != "open_video" or not is_real_url(asset.source_url):
+    if asset.kind not in {"open_video", "stock_video"} or not is_real_url(asset.source_url):
         return asset
     videos_dir.mkdir(parents=True, exist_ok=True)
     suffix = Path(urlparse(asset.source_url).path).suffix.lower() or ".webm"
@@ -1770,6 +1845,75 @@ def _stock_video_assets(query: str, count: int) -> list[MaterialAsset]:
             )
         )
     return assets
+
+
+_REFERENCE_PLATFORM_HOSTS = {
+    "bilibili": ("bilibili.com", "b23.tv"),
+    "douyin": ("douyin.com", "iesdouyin.com", "snssdk.com"),
+}
+
+
+def _reference_platform(url: str) -> str | None:
+    host = urlparse(str(url or "")).netloc.lower().removeprefix("www.")
+    for platform, hosts in _REFERENCE_PLATFORM_HOSTS.items():
+        if any(host == item or host.endswith(f".{item}") for item in hosts):
+            return platform
+    return None
+
+
+def _platform_reference_assets(state: PipiState, *, max_items: int = 6) -> list[MaterialAsset]:
+    """Keep Bilibili/Douyin as reference or user-authorized inputs.
+
+    They are useful for style research and user-owned materials, but should not
+    become default publishable assets without an explicit authorization flag.
+    """
+    rows: list[dict] = []
+    cfg = state.config.get("material_scout", {}).get("authorized_platform_urls", []) or []
+    for row in cfg:
+        if isinstance(row, str):
+            rows.append({"url": row})
+        elif isinstance(row, dict):
+            rows.append(row)
+    if state.selected_topic:
+        for item in state.selected_topic.source_items:
+            rows.append(
+                {
+                    "url": item.url,
+                    "title": item.title,
+                    "purpose": item.summary or "平台参考素材",
+                    "user_authorized": bool(item.raw.get("user_authorized")),
+                }
+            )
+
+    out: list[MaterialAsset] = []
+    seen: set[str] = set()
+    for row in rows:
+        url = str(row.get("url") or "").strip()
+        platform = _reference_platform(url)
+        if not platform or url.lower() in seen:
+            continue
+        seen.add(url.lower())
+        authorized = bool(row.get("user_authorized") or row.get("authorized") or row.get("owned"))
+        out.append(
+            MaterialAsset(
+                kind="platform_video_reference",
+                provider=f"{platform}:{'authorized' if authorized else 'reference'}",
+                source_url=url,
+                title=_clean(row.get("title") or f"{platform} reference", 120),
+                description="用户授权素材入口" if authorized else "平台参考素材，仅用于风格/结构研究，不默认进入发布素材主线。",
+                purpose=_clean(row.get("purpose") or "平台参考素材", 120),
+                status="candidate",
+                metadata={
+                    "platform": platform,
+                    "user_authorized": authorized,
+                    "ready_material": False,
+                    "reference_only": not authorized,
+                },
+            )
+        )
+        if len(out) >= max_items:
+            break
+    return out
 
 
 def _dedupe_assets(assets: list[MaterialAsset]) -> list[MaterialAsset]:
@@ -1903,6 +2047,14 @@ def run(state: PipiState) -> PipiState:
     assets: list[MaterialAsset] = []
     targets = _collect_source_targets(state)[:max_urls]
 
+    if cfg.get("platform_reference_inputs", True):
+        assets.extend(
+            _platform_reference_assets(
+                state,
+                max_items=int(cfg.get("max_platform_reference_assets", 6)),
+            )
+        )
+
     if cfg.get("fetch_articles", True):
         for target in targets:
             assets.append(_fetch_article_asset(target["url"], target["purpose"], articles_dir))
@@ -2035,7 +2187,37 @@ def run(state: PipiState) -> PipiState:
         assets.extend(open_assets)
     if cfg.get("stock_video_search", True):
         query = _topic_query(state)
-        assets.extend(_stock_video_assets(query, int(cfg.get("max_stock_videos", 3))))
+        stock_assets = _stock_video_assets(query, int(cfg.get("max_stock_videos", 3)))
+        if cfg.get("download_stock_videos", True):
+            stock_downloaded = 0
+            materialized_stock: list[MaterialAsset] = []
+            for asset in stock_assets:
+                if stock_downloaded < int(cfg.get("max_stock_video_downloads", cfg.get("max_stock_videos", 3))):
+                    materialized_stock.append(
+                        _download_open_video_asset(
+                            asset,
+                            videos_dir,
+                            max_mb=int(cfg.get("max_stock_video_mb", cfg.get("max_open_video_mb", 80))),
+                        )
+                    )
+                    stock_downloaded += 1
+                else:
+                    materialized_stock.append(asset)
+            stock_assets = materialized_stock
+        assets.extend(stock_assets)
+    youtube_cfg = cfg.get("youtube_data_api", {}) or {}
+    youtube_query_assets: list[MaterialAsset] = []
+    if youtube_cfg.get("enabled", True):
+        youtube_query_assets = _youtube_cc_video_queries(
+            state,
+            int(youtube_cfg.get("max_queries", max(1, min(3, max_video_queries)))),
+            max_results=int(youtube_cfg.get("max_results", 3)),
+            timeout=int(youtube_cfg.get("timeout_seconds", video_precheck_timeout)),
+            cache_dir=cache_dir,
+            cache_ttl_seconds=video_query_ttl,
+            rate_config=cache_cfg,
+        )
+        assets.extend(youtube_query_assets)
     video_query_assets = _video_queries(
         state,
         max_video_queries,
@@ -2049,7 +2231,7 @@ def run(state: PipiState) -> PipiState:
     if cfg.get("download_video_query_candidates", True) and video_precheck:
         assets.extend(
             _materialize_video_query_assets(
-                video_query_assets,
+                [*youtube_query_assets, *video_query_assets],
                 videos_dir,
                 max_downloads=int(cfg.get("max_video_query_downloads", 2)),
                 max_mb=int(cfg.get("max_video_query_mb", cfg.get("max_open_video_mb", 120))),
@@ -2058,6 +2240,7 @@ def run(state: PipiState) -> PipiState:
         )
 
     assets = _dedupe_assets(_demote_screenshots_for_blocked_articles(assets))
+    assets, router_report = route_material_assets(assets, cfg.get("source_router", {}) or {})
     pack = MaterialPack(
         topic_id=state.selected_topic.topic_id,
         assets=assets,
@@ -2065,8 +2248,12 @@ def run(state: PipiState) -> PipiState:
             "article 使用 trafilatura（若已安装）或内置 HTML parser 提取正文",
             "source_page open_video 来自来源页 media_urls/HTML 视频直链，优先保留 source_page 追踪并发布前复核授权",
             "open_image/open_video 来自 Wikimedia/Openverse 公共检索，需在使用时保留署名和许可",
+            "YouTube Data API 只筛 Creative Commons / embeddable / HD / short 候选，下载仍由 yt-dlp 本地验证",
+            "Pexels/Pixabay stock_video 需要配置 API key；路由器会标注 stock 和 publish_status",
+            "B站/抖音仅作为 reference_only 或 user_authorized 入口，不默认进入发布素材主线",
             "yt-dlp:query-candidate open_video 是本地测试素材，发布前需复核授权和引用边界",
             "open_video 会小批量下载并用 ffprobe 验证；video_query 默认只生成查询，不直接下载，避免版权和耗时失控",
+            f"material_source_router: {router_report}",
         ],
     )
     state.material_pack = pack
@@ -2092,6 +2279,7 @@ def run(state: PipiState) -> PipiState:
             "by_kind": counts,
             "screenshot_targets": len(state.research_pack.screenshot_targets if state.research_pack else []),
             "clip_search_queries": len(state.research_pack.clip_search_queries if state.research_pack else []),
+            "source_router": router_report,
         },
         rationale="把研究包中的来源建议转成可追踪素材包，并补充开放许可素材/视频查询。",
         confidence=0.75 if assets else 0.35,

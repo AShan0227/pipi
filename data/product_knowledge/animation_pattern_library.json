@@ -1,0 +1,72 @@
+{
+  "schema": "pipi.animation_pattern_library.v1",
+  "updated_at": "2026-05-21",
+  "position": "Animation is a composable visual layer, not moving subtitles.",
+  "global_forbidden": [
+    "full_sentence_screen_text",
+    "subtitle_duplication",
+    "decorative_text_card",
+    "baked_pipi_frame",
+    "bottom_title_bar",
+    "unlicensed_brand_logo",
+    "random_shake_on_real_material"
+  ],
+  "patterns": [
+    {
+      "id": "evidence_highlight",
+      "role": "source_attached_overlay",
+      "use_when": ["web_screenshot", "document", "github_page", "news_article"],
+      "inputs": ["source_path", "focus_rect", "evidence_type"],
+      "motion_language": ["draw_on_box", "underline", "magnifier_punch_in", "arrow_land"],
+      "output": "transparent_overlay"
+    },
+    {
+      "id": "data_flow_infrastructure",
+      "role": "abstract_overlay_or_insert",
+      "use_when": ["deployment", "api", "workflow", "compute", "enterprise_adoption"],
+      "inputs": ["nodes", "direction", "risk_or_confidence"],
+      "motion_language": ["route_draw_on", "particle_travel", "node_pulse", "terminal_flash"],
+      "output": "transparent_overlay"
+    },
+    {
+      "id": "product_force_orbit",
+      "role": "abstract_overlay_or_insert",
+      "use_when": ["competition", "ecosystem", "model_family", "platform_gravity"],
+      "inputs": ["entities", "center_concept", "relation_type"],
+      "motion_language": ["orbital_ring", "collision_pulse", "gravity_pull"],
+      "output": "transparent_overlay"
+    },
+    {
+      "id": "editorial_turn_beam",
+      "role": "transition_overlay",
+      "use_when": ["surface_to_truth", "evidence_to_judgement", "counterpoint"],
+      "inputs": ["previous_role", "next_role", "turn_intensity"],
+      "motion_language": ["diagonal_light_wipe", "speed_streak", "impact_flash"],
+      "output": "transparent_transition"
+    },
+    {
+      "id": "verification_chain",
+      "role": "abstract_overlay_or_insert",
+      "use_when": ["provenance", "watermark", "source_trust", "claim_lineage"],
+      "inputs": ["states", "confidence", "risk"],
+      "motion_language": ["chain_nodes", "stamp", "lock_check", "hash_particles"],
+      "output": "transparent_overlay"
+    },
+    {
+      "id": "atmosphere_particle_layer",
+      "role": "mood_overlay",
+      "use_when": ["real_material_needs_rhythm", "transition_bed", "emotional_texture"],
+      "inputs": ["mood", "density", "palette"],
+      "motion_language": ["soft_particles", "depth_drift", "low_opacity_wave"],
+      "output": "transparent_overlay"
+    }
+  ],
+  "renderer_mapping": {
+    "remotion": ["transparent_overlay", "react_templates", "alpha_prores"],
+    "revideo": ["fade_slide_zoom_transitions", "programmatic_scene_templates"],
+    "motion_canvas": ["voice_synchronized_vector_explainers", "timed_callouts"],
+    "rive": ["state_machine_assets", "designer_authored_microinteractions"],
+    "lottie": ["licensed_micro_animation_imports"],
+    "ffmpeg": ["final_alpha_composite", "encoding", "timing"]
+  }
+}

@@ -17,7 +17,7 @@ from pathlib import Path
 
 from core.state import PipiState, Shot
 from expression.visual.broll import attach_source_audio
-from expression.visual import image_motion
+from expression.visual import blank
 
 # 官方频道白名单（优先用这些 channel: prefix 限制）
 OFFICIAL_CHANNELS = [
@@ -28,13 +28,16 @@ OFFICIAL_CHANNELS = [
 
 
 def _fallback_no_text_image_motion(shot: Shot, out_path: str, state: PipiState) -> str:
-    shot.visual_prompt = (
-        "local no-text template, AI announcement documentary context, product demo screen and conference b-roll, "
-        "stable vertical frame, no readable text, no watermark"
-    )
     shot.caption_overlay = ""
-    shot.asset_status = "ready_fallback_image_motion"
-    return image_motion.render(shot, out_path, state)
+    shot.asset_status = "ready_no_material_blank"
+    state.add_decision(
+        agent="visual.clip_search",
+        decision_type="clip_search_missing_blank",
+        chosen={"shot_id": shot.shot_id},
+        rationale="clip_search 没有找到可用真实视频时不再生成抽象卡片，只留黑场等待素材补抓。",
+        confidence=0.9,
+    )
+    return blank.render(shot, out_path, state)
 
 
 def _prompt_payload(prompt: str | None) -> dict:
@@ -221,11 +224,10 @@ def render(shot: Shot, out_path: str, state: PipiState) -> str:
         "-t", f"{actual_dur:.2f}",
         "-vf",
         (
-            f"split=2[bgsrc][fgsrc];"
-            f"[bgsrc]scale={width}:{height}:force_original_aspect_ratio=increase,"
-            f"crop={width}:{height},gblur=sigma=24,eq=brightness=-0.18[bg];"
-            f"[fgsrc]scale={width}:{height}:force_original_aspect_ratio=decrease[fg];"
-            f"[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1"
+            f"scale={width}:{height}:force_original_aspect_ratio=decrease:"
+            f"force_divisible_by=2,"
+            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,"
+            f"setsar=1"
         ),
         "-c:v", "libx264",
         "-pix_fmt", "yuv420p",

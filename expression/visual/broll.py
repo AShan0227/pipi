@@ -9,17 +9,20 @@ from apis.stock import pexels_search, pixabay_search
 from apis.stock.pexels import download as pexels_download
 from core.footage_policy import normalize_source_audio_policy, source_audio_policy_for_role
 from core.state import PipiState, Shot
-from expression.visual import image_motion
+from expression.visual import blank
 
 
 def _fallback_no_text_image_motion(shot: Shot, out_path: str, state: PipiState) -> str:
-    shot.visual_prompt = (
-        "AI news documentary b-roll, product interface and newsroom workflow context, "
-        "stable vertical frame, no readable text, no watermark"
-    )
     shot.caption_overlay = ""
-    shot.asset_status = "ready_fallback_image_motion"
-    return image_motion.render(shot, out_path, state)
+    shot.asset_status = "ready_no_material_blank"
+    state.add_decision(
+        agent="visual.broll",
+        decision_type="broll_missing_blank",
+        chosen={"shot_id": shot.shot_id},
+        rationale="broll 没有找到可用真实视频时不再生成抽象卡片，只留黑场等待素材补抓。",
+        confidence=0.9,
+    )
+    return blank.render(shot, out_path, state)
 
 
 def _prompt_payload(prompt: str) -> dict:
@@ -315,29 +318,20 @@ def _preserve_material_filter(
 ) -> str:
     """Fit source media without cutting off horizontal UI/webpage content.
 
-    The foreground becomes a framed "screen stage" over a blurred copy of the
-    same material. This reads better inside the fixed PIPI show frame than a
-    small raw landscape clip floating in the middle.
+    The PIPI shell already supplies the frame, subtitle band, and overlay
+    motion layer. Keep the source itself boring and complete: no blurred
+    duplicate background, no fake panel, no crop-heavy cover mode.
     """
     fit_w = int(fit_w or max(320, width - inset * 2))
     fit_h = int(fit_h or max(320, height - inset * 2))
-    if fit_mode == "cover":
-        fg_filter = (
-            f"scale={fit_w}:{fit_h}:force_original_aspect_ratio=increase,"
-            f"crop={fit_w}:{fit_h},setsar=1"
-        )
-    else:
-        fg_filter = f"scale={fit_w}:{fit_h}:force_original_aspect_ratio=decrease,setsar=1"
+    fg_filter = (
+        f"scale={fit_w}:{fit_h}:force_original_aspect_ratio=decrease:"
+        f"force_divisible_by=2,setsar=1"
+    )
     return (
-        f"[0:v]split=2[bgsrc][fgsrc];"
-        f"[bgsrc]scale={width}:{height}:force_original_aspect_ratio=increase,"
-        f"crop={width}:{height},boxblur=28:2,eq=brightness=-0.13:saturation=0.68[bg];"
-        f"[fgsrc]{fg_filter}[fg];"
-        f"[fg]pad=iw+20:ih+20:10:10:color=0x0B1118,"
-        f"drawbox=x=0:y=0:w=iw:h=ih:color=0x6EE7D8@0.42:t=3,"
-        f"drawbox=x=18:y=18:w=150:h=5:color=0xFFD60A@0.72:t=fill,"
-        f"drawbox=x=iw-168:y=ih-23:w=150:h=5:color=0x6EE7D8@0.52:t=fill[panel];"
-        f"[bg][panel]overlay=(W-w)/2:(H-h)/2,setsar=1,fps={fps}[v]"
+        f"color=c=0x000000:s={width}x{height}:r={fps}[bg];"
+        f"[0:v]{fg_filter}[fg];"
+        f"[bg][fg]overlay=(W-w)/2:(H-h)/2:shortest=1,setsar=1,fps={fps}[v]"
     )
 
 

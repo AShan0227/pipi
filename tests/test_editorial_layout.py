@@ -126,7 +126,7 @@ def test_title_fitter_keeps_complete_short_summary():
     _font, lines, _line_step = layout._fit_title(title, draw, 920, 250, max_lines=4)
 
     assert "".join(lines) == title
-    assert _font.size <= 64
+    assert _font.size <= 78
     assert _line_step <= int(_font.size * 1.08)
 
 

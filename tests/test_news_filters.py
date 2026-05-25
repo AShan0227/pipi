@@ -18,6 +18,7 @@ def test_parse_target_date_from_compact_and_relative_briefs():
     assert parse_target_date("5.07 当天 AI 新闻", today=today) == date(2026, 5, 7)
     assert parse_target_date("昨天AI大事", today=today) == date(2026, 5, 7)
     assert parse_target_date("2026-05-07 AI news", today=today) == date(2026, 5, 7)
+    assert parse_target_date("20260507AI大事", today=today) == date(2026, 5, 7)
 
 
 def test_filter_and_rank_drops_old_hn_fake_and_non_ai():

@@ -4,11 +4,11 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-import feedparser
 import yaml
 
 from core.state import SourceItem
 from sources.base import Source
+from sources.feed_utils import parse_feed_url
 
 
 class RSSSource(Source):
@@ -25,7 +25,7 @@ class RSSSource(Source):
         items: list[SourceItem] = []
         for feed_cfg in feeds:
             try:
-                feed = feedparser.parse(feed_cfg["url"])
+                feed = parse_feed_url(feed_cfg["url"], timeout_seconds=float(self.config.get("timeout_seconds", 12)))
             except Exception:
                 continue
             for e in feed.entries[:max_per_feed]:

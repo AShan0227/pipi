@@ -6,9 +6,11 @@ import subprocess
 
 from core.language import content_language
 from core.quality_guards import enforce_script_guards
+from core.segment_alignment import phrase_pace_tts_text, refresh_script_action_units
 from core.state import PipiState, Speaker, VoiceClip
 from expression.voice.preprocess import for_subtitle, for_tts
 from expression.voice.single import synth_single
+from expression.voice.single import last_synthesis_metadata
 from expression.voice.single import language_for_tts
 from expression.voice.duo import synth_duo
 from expression.voice.clone import synth_cloned
@@ -50,9 +52,12 @@ def _voice_name_for_language(state: PipiState, language: str) -> str:
 
 def _target_language_for_segment(state: PipiState, text: str) -> str:
     run_language = content_language(state)
+    inferred = language_for_tts(text)
+    if run_language == "en" and inferred != "en":
+        return inferred
     if run_language in {"en", "zh"}:
         return run_language
-    return language_for_tts(text)
+    return inferred
 
 
 def _silent_wav(out_path: Path, duration: float) -> None:
@@ -90,6 +95,7 @@ def voice_pipeline(state: PipiState) -> PipiState:
             purpose=getattr(seg, "purpose", None),
             target_language=tts_language,
         )
+        tts_text = phrase_pace_tts_text(tts_text, state=state, target_language=tts_language)
         subtitle_text = for_subtitle(tts_text)
         if tts_language not in {"en", "zh"}:
             tts_language = language_for_tts(tts_text)
@@ -126,6 +132,8 @@ def voice_pipeline(state: PipiState) -> PipiState:
                 continue
 
         seg.estimated_duration = duration
+        tts_meta = last_synthesis_metadata(str(out_path))
+        native_words = [dict(word) for word in (tts_meta.get("word_timestamps") or []) if isinstance(word, dict)]
         voice_clips.append(VoiceClip(
             segment_id=seg.seg_id,
             speaker=Speaker.NARRATOR if force_single else seg.speaker,
@@ -137,12 +145,25 @@ def voice_pipeline(state: PipiState) -> PipiState:
             tts_voice=_voice_name_for_language(state, tts_language),
             audio_path=str(out_path),
             duration=duration,
+            word_timestamps=native_words,
+            word_timestamp_source=str(tts_meta.get("word_timestamp_source") or ("tts_native" if native_words else "")),
+            alignment_backend=str(tts_meta.get("alignment_backend") or ("edge_word_boundary" if native_words else "")),
         ))
 
     state.voice_clips = voice_clips
+    action_units = refresh_script_action_units(state, stage="voice", add_decision=False)
+    action_unit_sources: dict[str, int] = {}
+    for unit in action_units:
+        action_unit_sources[unit.timing_source] = action_unit_sources.get(unit.timing_source, 0) + 1
     state.add_decision(
         agent="voice",
         decision_type="voice_synth",
-        chosen={"clips": len(voice_clips), "engine": _engine_label(state, use_clone), "languages": languages},
+        chosen={
+            "clips": len(voice_clips),
+            "engine": _engine_label(state, use_clone),
+            "languages": languages,
+            "action_units": len(action_units),
+            "action_unit_timing_sources": action_unit_sources,
+        },
     )
     return state

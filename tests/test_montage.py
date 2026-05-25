@@ -1,5 +1,6 @@
 import subprocess
 
+from audio import mixer
 from core.state import PipiState, Shot
 from rendering import timeline
 from rendering.montage import montage_video_filter, should_polish_shot
@@ -32,11 +33,13 @@ def test_montage_filter_adds_non_text_cut_markers():
     vf = montage_video_filter("fps=30,setsar=1", shot=shot, state=state, duration=3.0)
 
     assert "drawbox" in vf
-    assert "eq=contrast" in vf
-    assert "scale=w='trunc(1080" in vf
-    assert "crop=1080:1920" in vf
+    assert "eq=contrast" not in vf
+    assert "scale=w='trunc(1080" not in vf
+    assert "crop=1080:1920" not in vf
+    assert "rotate=" not in vf
+    assert "sin(2*PI*t" not in vf
     assert "drawtext" not in vf
-    assert "between(t,0,0.140)" in vf
+    assert "between(t,0,0.140)" not in vf
 
 
 def test_adjust_clip_applies_montage_without_changing_duration(tmp_path, monkeypatch):
@@ -189,3 +192,26 @@ def test_source_audio_adjust_uses_policy_specific_fades(tmp_path, monkeypatch):
     af = seen["cmd"][seen["cmd"].index("-af") + 1]
     assert "afade=t=in:d=0.060" in af
     assert "volume=-12.00dB" in af
+
+
+def test_mix_voice_and_bgm_uses_sidechain_ducking(tmp_path, monkeypatch):
+    voice = tmp_path / "voice.wav"
+    bgm = tmp_path / "bgm.mp3"
+    out_path = tmp_path / "mix.m4a"
+    voice.write_bytes(b"voice")
+    bgm.write_bytes(b"bgm")
+    seen = {}
+
+    def fake_run(cmd, *args, **kwargs):
+        seen["cmd"] = cmd
+        out_path.write_bytes(b"mix")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(mixer.subprocess, "run", fake_run)
+
+    mixer.mix_voice_and_bgm(str(voice), str(bgm), str(out_path), 3.0, dynamic_ducking=True)
+
+    filter_complex = seen["cmd"][seen["cmd"].index("-filter_complex") + 1]
+    assert "sidechaincompress" in filter_complex
+    assert "asplit=2" in filter_complex
+    assert out_path.exists()

@@ -708,3 +708,68 @@ def test_caption_chunker_handles_literal_danshi_field_name():
     assert not any(chunk.startswith("是字段名") for chunk in chunks)
     assert any("但是这个词" in chunk for chunk in chunks)
     assert any("在这里" in chunk for chunk in chunks)
+
+
+def test_caption_chunker_keeps_real_mixed_ai_topic_terms_together():
+    chunks = _chunk_caption_text(
+        "第一层信号，OpenAI for Singapore。OpenAI提到Content Credentials、SynthID和验证工具。",
+        max_len=10,
+    )
+
+    assert any("OpenAI for Singapore" in chunk for chunk in chunks)
+    assert any("Content Credentials" in chunk for chunk in chunks)
+    assert not any(chunk.startswith("Singapore") for chunk in chunks)
+    assert not any(chunk == "Credentials" for chunk in chunks)
+
+
+def test_caption_chunker_keeps_real_model_release_phrase_together():
+    chunks = _chunk_caption_text(
+        "表面是Gemini 3.5 Flash刷屏，再把Qwen 3.7和Cursor Composer 2.5放回来。",
+        max_len=10,
+    )
+
+    assert any("Gemini 3.5 Flash" in chunk for chunk in chunks)
+    assert any("Qwen 3.7" in chunk for chunk in chunks)
+    assert any("Cursor Composer 2.5" in chunk for chunk in chunks)
+    assert not any(chunk.startswith("Flash") for chunk in chunks)
+
+
+def test_caption_chunker_handles_real_date_regression_phrases():
+    chunks = _chunk_caption_text("DeepSeek 新模型把推理成本打下来，但企业客户问的是 API 稳定性。", max_len=10)
+
+    assert any("稳定性" in chunk for chunk in chunks)
+    assert not any(chunk == "稳定性" for chunk in chunks)
+
+    chunks = _chunk_caption_text("再往底层看，AWS和Hugging Face发的是foundation model buildingblocks", max_len=10)
+    assert any("Hugging Face" in chunk for chunk in chunks)
+    assert not any(chunk.startswith("Face") for chunk in chunks)
+
+    chunks = _chunk_caption_text("这说明模型战场在下沉。遥感、气候、地理数据，不满足于通用 LLM 套壳了", max_len=10)
+    assert not any(chunk == "套壳了" for chunk in chunks)
+
+    chunks = _chunk_caption_text("强化学习到底把模型往哪儿推", max_len=10)
+    assert chunks == ["强化学习到底", "把模型往哪儿推"]
+
+
+def test_script_caption_events_do_not_drop_protected_middle_terms():
+    script = "表面看20260519 AI大事里，promptfoo GitHub trending，这次把网页滚动放进主窗口但不能遮住字幕"
+    timing_windows = [
+        (60, 995, "表面看20260519"),
+        (995, 1795, "AI大事里"),
+        (2270, 2790, "promptfoo"),
+        (2765, 3365, "GitHub trending"),
+        (3840, 5045, "这次把网页滚动放进"),
+        (5045, 6425, "主窗口但不能遮住字幕"),
+    ]
+
+    events = _script_caption_events_from_word_timings(
+        script,
+        timing_windows,
+        segment_start_ms=0,
+        segment_duration_ms=6600,
+        max_len=10,
+        min_event_ms=520,
+    )
+
+    event_text = "".join(text.replace(" ", "") for *_timing, text in events)
+    assert "GitHubtrending" in event_text

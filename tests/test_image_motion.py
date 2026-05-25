@@ -2,7 +2,7 @@ from core.state import PipiState, Shot, Storyboard
 from expression.visual import image_motion
 
 
-def test_image_motion_defaults_to_local_template_without_online_generation(tmp_path, monkeypatch):
+def test_image_motion_renders_black_without_online_generation(tmp_path, monkeypatch):
     def fail_download(*args, **kwargs):
         raise AssertionError("online image generation should stay disabled by default")
 
@@ -22,4 +22,5 @@ def test_image_motion_defaults_to_local_template_without_online_generation(tmp_p
 
     assert image_motion.render(shot, str(out_path), state) == str(out_path)
     assert out_path.exists()
-    assert shot.asset_status == "ready_fallback_image_motion_local"
+    assert shot.asset_status == "ready_no_material_blank"
+    assert shot.caption_overlay == ""

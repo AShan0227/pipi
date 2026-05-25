@@ -28,14 +28,14 @@ def _state(tmp_path: Path) -> PipiState:
             "data_dir": str(tmp_path / "data"),
             "motion_prompt_planner": {
                 "enabled": True,
-                "apply_to_engines": ["screenshot", "code_video"],
+                "apply_to_engines": ["screenshot", "broll"],
                 "max_screen_text_chars": 8,
                 "max_callouts": 2,
                 "write_report": True,
             },
             "motion_designer": {
                 "enabled": True,
-                "apply_to_engines": ["screenshot", "code_video"],
+                "apply_to_engines": ["screenshot", "broll"],
                 "max_screen_text_chars": 8,
                 "write_report": True,
             },
@@ -66,8 +66,8 @@ def _state(tmp_path: Path) -> PipiState:
                     segment_id="seg_2",
                     order=2,
                     duration=3.0,
-                    visual_engine="code_video",
-                    visual_prompt='{"visual_spec":"pipi.v1","component":"data_card","title":"Anthropic 10倍增长 vs 裁员压力"}',
+                    visual_engine="broll",
+                    visual_prompt='{"kind":"open_video","local_path":"/tmp/demo.mp4","title":"Anthropic demo"}',
                     caption_overlay="10倍增长",
                 ),
             ],
@@ -82,14 +82,14 @@ def test_motion_prompt_planner_writes_high_level_json_without_full_narration(tmp
     assert shot_1.motion_prompt_plan["schema"] == "pipi.motion_prompt.v1"
     assert shot_1.motion_prompt_plan["template"] == "source_stage_highlight"
     assert shot_1.motion_prompt_plan["motion_spec_draft"]["component"] == "source_stage"
-    assert shot_1.motion_prompt_plan["motion_spec_draft"]["fit_mode"] == "contain_blur"
-    assert shot_1.motion_prompt_plan["motion_spec_draft"]["camera_motion"] == "slow_push"
-    assert shot_1.motion_prompt_plan["motion_spec_draft"]["asset_layers"]
+    assert shot_1.motion_prompt_plan["motion_spec_draft"]["fit_mode"] == "contain"
+    assert shot_1.motion_prompt_plan["motion_spec_draft"]["camera_motion"] == "none"
+    assert shot_1.motion_prompt_plan["motion_spec_draft"]["asset_layers"] == []
     assert shot_1.motion_prompt_plan["screen_text_policy"] == "keywords_and_metrics_only"
     assert "完整口播不能出现在画面里" not in str(shot_1.motion_prompt_plan)
 
-    assert shot_2.motion_prompt_plan["template"] == "brand_compare_board"
-    assert shot_2.motion_prompt_plan["motion_spec_draft"]["component"] == "brand_compare"
+    assert shot_2.motion_prompt_plan["template"] == "split_compare"
+    assert shot_2.motion_prompt_plan["motion_spec_draft"]["component"] == "compare_slide"
     assert shot_2.motion_prompt_plan["beat_points"]
     assert (tmp_path / "data" / "runs" / state.run_id / "motion_prompt_plans.json").exists()
     assert any(dec.agent == "motion_prompt_planner" and dec.decision_type == "motion_prompt_plans" for dec in state.decisions)
@@ -105,16 +105,16 @@ def test_motion_prompt_planner_keeps_opinion_words_on_source_stage(tmp_path: Pat
     assert state.storyboard.shots[0].motion_prompt_plan["template"] == "source_stage_highlight"
 
 
-def test_motion_prompt_planner_uses_glitch_for_reveal_turns(tmp_path: Path):
+def test_motion_prompt_planner_uses_source_preserving_compare_for_reveal_turns(tmp_path: Path):
     state = _state(tmp_path)
-    state.config["motion_prompt_planner"]["apply_to_engines"] = ["screenshot", "code_video", "image_motion"]
+    state.config["motion_prompt_planner"]["apply_to_engines"] = ["screenshot", "broll", "image_motion"]
     state.final_script.segments[1].text = "但问题是，大学生要的不是发布会参数，而是能不能稳定本地跑。"
-    state.storyboard.shots[1].visual_engine = "image_motion"
-    state.storyboard.shots[1].visual_prompt = "local deploy workflow"
+    state.storyboard.shots[1].visual_engine = "broll"
+    state.storyboard.shots[1].visual_prompt = '{"kind":"open_video","local_path":"/tmp/local-deploy.mp4","title":"local deploy workflow"}'
 
     state = motion_prompt_planner.run(state)
 
-    assert state.storyboard.shots[1].motion_prompt_plan["template"] == "glitch_turn_cut"
+    assert state.storyboard.shots[1].motion_prompt_plan["template"] == "split_compare"
 
 
 def test_motion_prompt_planner_keeps_brand_order_and_ignores_schema_versions(tmp_path: Path):
@@ -137,18 +137,18 @@ def test_motion_designer_consumes_motion_prompt_plan(tmp_path: Path):
 
     assert shot_1.motion_spec["visual_spec"] == "pipi.motion.v1"
     assert shot_1.motion_spec["component"] == "source_stage"
-    assert shot_1.motion_spec["fit_mode"] == "contain_blur"
+    assert shot_1.motion_spec["fit_mode"] == "contain"
     assert shot_1.motion_spec["look"] == "source_contrast"
     assert shot_1.transition_in == "cut"
     assert shot_1.caption_overlay == ""
 
-    assert shot_2.motion_spec["component"] == "brand_compare"
-    assert shot_2.motion_spec["preset"] == "brand_compare_board"
-    assert shot_2.motion_spec["source_asset"]["kind"] == "none"
+    assert shot_2.motion_spec["component"] == "compare_slide"
+    assert shot_2.motion_spec["preset"] == "split_compare"
+    assert shot_2.motion_spec["source_asset"]["kind"] == "local_video"
     assert "完整口播不能出现在画面里" not in str([shot_1.motion_spec, shot_2.motion_spec])
 
 
-def test_motion_prompt_planner_assigns_short_video_effect_presets(tmp_path: Path):
+def test_motion_prompt_planner_assigns_source_preserving_presets_and_skips_cards(tmp_path: Path):
     hook = Segment(
         seg_id="seg_hook",
         order=1,
@@ -168,9 +168,9 @@ def test_motion_prompt_planner_assigns_short_video_effect_presets(tmp_path: Path
     state = PipiState(
         config={
             "data_dir": str(tmp_path / "data"),
-            "motion_prompt_planner": {
-                "enabled": True,
-                "apply_to_engines": ["broll", "code_video"],
+                "motion_prompt_planner": {
+                    "enabled": True,
+                    "apply_to_engines": ["broll", "code_video"],
                 "max_screen_text_chars": 8,
                 "write_report": False,
             },
@@ -209,14 +209,12 @@ def test_motion_prompt_planner_assigns_short_video_effect_presets(tmp_path: Path
     state = motion_prompt_planner.run(state)
     hook_shot, data_shot = state.storyboard.shots
 
-    assert hook_shot.motion_prompt_plan["template"] == "brand_cover_collision"
-    assert hook_shot.motion_prompt_plan["motion_spec_draft"]["preset"] == "brand_cover_collision"
-    assert data_shot.motion_prompt_plan["template"] == "metric_icon_hit"
-    assert data_shot.motion_prompt_plan["motion_spec_draft"]["component"] == "metric_pop"
-    assert data_shot.motion_prompt_plan["motion_spec_draft"]["preset"] == "metric_icon_hit"
+    assert hook_shot.motion_prompt_plan["template"] == "material_slow_push"
+    assert hook_shot.motion_prompt_plan["motion_spec_draft"]["preset"] == "slow_push"
+    assert data_shot.motion_prompt_plan == {}
 
 
-def test_motion_prompt_planner_includes_generated_visual_engines_by_default(tmp_path: Path):
+def test_motion_prompt_planner_skips_generated_visual_engines_by_default(tmp_path: Path):
     segment = Segment(
         seg_id="seg_hook",
         order=1,
@@ -255,4 +253,4 @@ def test_motion_prompt_planner_includes_generated_visual_engines_by_default(tmp_
 
     state = motion_prompt_planner.run(state)
 
-    assert state.storyboard.shots[0].motion_prompt_plan["template"] == "brand_cover_collision"
+    assert state.storyboard.shots[0].motion_prompt_plan == {}

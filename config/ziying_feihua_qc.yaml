@@ -1,0 +1,59 @@
+profile: ziying_feihua_v1
+description: "字影飞花独立出片 QC；不接入 PIPI 默认播客管线。"
+
+delivery:
+  allowed_containers: ["mp4", "mov"]
+  allowed_video_codecs: ["h264", "hevc"]
+  allowed_audio_codecs: ["aac", "mp3", "pcm_s16le"]
+  allowed_aspect_ratios: ["16:9", "9:16", "1:1"]
+  min_width: 960
+  min_height: 540
+  min_duration_seconds: 8
+  max_duration_seconds: 180
+  require_audio: true
+
+visual:
+  max_total_black_seconds: 1.2
+  max_single_black_seconds: 0.8
+  max_total_freeze_seconds: 1.5
+  max_single_freeze_seconds: 1.2
+
+audio:
+  source_audio_required: true
+  source_mean_volume_min_dbfs: -35.0
+  source_max_volume_min_dbfs: -18.0
+  final_max_volume_min_dbfs: -18.0
+  final_mean_volume_min_dbfs: -26.0
+  final_max_volume_max_dbfs: -0.5
+  bgm_required: true
+  bgm_mean_volume_min_dbfs: -28.0
+  max_total_silence_seconds: 1.5
+  generated_voice_default_allowed: false
+
+subtitle:
+  required: true
+  max_visible_chars: 24
+  min_event_duration_seconds: 1.6
+  max_event_duration_seconds: 5.2
+  max_gap_seconds: 0.8
+
+rights:
+  require_manifest_for_commercial: true
+  warn_missing_manifest_in_local_test: false
+  accepted_manifest_files:
+    - asset_manifest.json
+    - assets_manifest.json
+    - rights_manifest.json
+
+manual_review:
+  required_items:
+    - id: line_lock_match
+      description: "字幕/诗句必须能追溯到源视频同一时间段的原台词、原字幕或片内文字。"
+    - id: text_overlap
+      description: "诗词、片名、平台 UI 安全区、原素材烙印字幕之间不能重叠。"
+    - id: music_mix_feel
+      description: "视频原声与 BGM 都可听，BGM 不应被完全淹没，也不应盖掉关键原声。"
+    - id: cinematic_continuity
+      description: "剪辑节奏、景别变化、色调和运动方向不能让观众明显出戏。"
+    - id: copyright_status
+      description: "商用前逐条确认素材授权、人物肖像、品牌露出、平台曲库范围。"

@@ -1,6 +1,9 @@
+import edge_tts
+
 from agents import script_editor
 from core.state import PipiState, Script, Segment, Speaker
 from expression.voice import engine
+from expression.voice import single
 
 
 def test_voice_pipeline_can_force_single_voice_in_duo_mode(monkeypatch):
@@ -71,6 +74,72 @@ def test_voice_pipeline_records_tts_display_contract(monkeypatch, tmp_path):
     assert "SDK" in clip.subtitle_text
     assert "S D K" in clip.tts_text
     assert clip.tts_language in {"mixed", "zh"}
+
+
+def test_voice_pipeline_prefers_cached_tts_native_word_boundaries(monkeypatch, tmp_path):
+    def fake_single(text, out_path, state=None, segment=None, **kwargs):
+        return 1.2
+
+    monkeypatch.setattr(engine, "synth_single", fake_single)
+    monkeypatch.setattr(
+        engine,
+        "last_synthesis_metadata",
+        lambda _path: {
+            "word_timestamps": [
+                {"word": "OpenAI", "start": 0.0, "end": 0.42},
+                {"word": "发布", "start": 0.46, "end": 0.8},
+            ],
+            "word_timestamp_source": "tts_native",
+            "alignment_backend": "edge_word_boundary",
+        },
+    )
+    state = PipiState(
+        config={"data_dir": str(tmp_path), "expression": {"voices": {"force_single_voice": True}}},
+        final_script=Script(
+            topic_id="topic",
+            title="边界测试",
+            hook="OpenAI 发布",
+            segments=[Segment(order=1, purpose="evidence", text="OpenAI 发布新工具")],
+            outro="",
+        ),
+    )
+
+    updated = engine.voice_pipeline(state)
+    clip = updated.voice_clips[0]
+
+    assert clip.word_timestamp_source == "tts_native"
+    assert clip.alignment_backend == "edge_word_boundary"
+    assert clip.word_timestamps[0]["word"] == "OpenAI"
+    assert updated.action_units
+    assert {unit.timing_source for unit in updated.action_units} == {"tts_native"}
+
+
+def test_edge_synth_streams_word_boundaries(monkeypatch, tmp_path):
+    class FakeCommunicate:
+        def __init__(self, *, text, voice, rate, pitch, boundary):
+            assert text == "OpenAI 发布"
+            assert boundary == "WordBoundary"
+
+        async def stream(self):
+            yield {"type": "WordBoundary", "offset": 0, "duration": 4_000_000, "text": "OpenAI"}
+            yield {"type": "WordBoundary", "offset": 4_800_000, "duration": 2_000_000, "text": "发布"}
+            yield {"type": "audio", "data": b"0" * 2048}
+
+    monkeypatch.setattr(edge_tts, "Communicate", FakeCommunicate)
+    monkeypatch.setattr(single, "_audio_duration", lambda _preferred, _mp3: 0.9)
+    out_path = tmp_path / "edge.mp3"
+
+    duration = single._edge_synth("OpenAI 发布", "zh-CN-YunyangNeural", "+0%", "+0Hz", str(out_path))
+    meta = single.last_synthesis_metadata(str(out_path))
+
+    assert duration == 0.9
+    assert out_path.exists()
+    assert meta["word_timestamp_source"] == "tts_native"
+    assert meta["alignment_backend"] == "edge_word_boundary"
+    assert meta["word_timestamps"] == [
+        {"word": "OpenAI", "start": 0.0, "end": 0.4, "source": "edge_word_boundary"},
+        {"word": "发布", "start": 0.48, "end": 0.68, "source": "edge_word_boundary"},
+    ]
 
 
 def test_voice_pipeline_marks_english_dominant_segments(monkeypatch, tmp_path):

@@ -10,6 +10,7 @@ import httpx
 
 from core.state import SourceItem
 from sources.base import Source
+from sources.feed_utils import parse_feed_url
 
 
 class CrunchbaseSource(Source):
@@ -27,8 +28,10 @@ class CrunchbaseSource(Source):
         """退而求其次 - 抓 TechCrunch 的 funding tag RSS"""
         items: list[SourceItem] = []
         try:
-            import feedparser
-            feed = feedparser.parse("https://techcrunch.com/category/venture/feed/")
+            feed = parse_feed_url(
+                "https://techcrunch.com/category/venture/feed/",
+                timeout_seconds=float(self.config.get("timeout_seconds", 12)),
+            )
             for e in feed.entries[:20]:
                 # 仅 AI 相关
                 title = e.get("title", "")

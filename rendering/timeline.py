@@ -11,18 +11,19 @@
 """
 from __future__ import annotations
 
-import os
 import json
+import os
 import subprocess
 import wave
 from pathlib import Path
 
+from audio.bgm.library import pick_bgm
+from audio.mixer import mix_voice_and_bgm, mix_voice_bgm_and_source
+from core.segment_alignment import action_units_by_segment
 from core.state import PipiState, RenderOutput
 from rendering.layout import apply_editorial_layout
 from rendering.montage import montage_video_filter
 from rendering.subtitle import build_ass_from_state, inter_segment_gap_seconds
-from audio.mixer import mix_voice_bgm_and_source, mix_voice_and_bgm
-from audio.bgm.library import pick_bgm
 
 
 def _ffmpeg_with_libass() -> str:
@@ -63,6 +64,49 @@ def _media_duration(path: Path) -> float:
         return max(0.0, float(proc.stdout.strip()))
     except Exception:
         return 0.0
+
+
+def _subtitle_config(state: PipiState) -> dict:
+    output_cfg = ((state.config or {}).get("output", {}) if state and state.config else {}) or {}
+    return dict(output_cfg.get("subtitles") or (state.config or {}).get("subtitles", {}) or {})
+
+
+def _subtitle_video_filter(state: PipiState, rel_ass: str) -> str:
+    cfg = _subtitle_config(state)
+    filters: list[str] = []
+    mask_cfg = cfg.get("source_subtitle_mask") or cfg.get("hard_subtitle_mask") or {}
+    if not isinstance(mask_cfg, dict):
+        mask_cfg = {}
+    should_mask = bool(
+        cfg.get("mask_source_subtitles")
+        or cfg.get("cover_source_subtitles")
+        or mask_cfg.get("enabled")
+    )
+    if should_mask:
+        _width, height = state.storyboard.resolution if state.storyboard else (1080, 1920)
+        try:
+            y = float(mask_cfg.get("y", cfg.get("mask_y", 0.835)))
+        except Exception:
+            y = 0.835
+        try:
+            h = float(mask_cfg.get("height", cfg.get("mask_height", 0.165)))
+        except Exception:
+            h = 0.165
+        if 0 < y < 1:
+            y = height * y
+        if 0 < h <= 1:
+            h = height * h
+        y_px = max(0, min(height - 1, round(y)))
+        h_px = max(1, min(height - y_px, round(h)))
+        color = str(mask_cfg.get("color", cfg.get("mask_color", "black")) or "black")
+        try:
+            alpha = float(mask_cfg.get("alpha", cfg.get("mask_alpha", 1.0)) or 1.0)
+        except Exception:
+            alpha = 1.0
+        alpha = max(0.0, min(1.0, alpha))
+        filters.append(f"drawbox=x=0:y={y_px}:w=iw:h={h_px}:color={color}@{alpha}:t=fill")
+    filters.append(f"subtitles={rel_ass}")
+    return ",".join(filters)
 
 
 def timeline_transition_config(state: PipiState | None) -> dict:
@@ -264,6 +308,49 @@ def _source_audio_from_shot(shot) -> tuple[str | None, float | None, str | None]
     return None, None, None
 
 
+def _shot_script_action_unit_id(shot) -> str:
+    explicit = str(getattr(shot, "action_unit_id", "") or "").strip()
+    if explicit:
+        return explicit
+    raw = str(getattr(shot, "visual_prompt", "") or "").strip()
+    if not raw.startswith("{"):
+        return ""
+    try:
+        payload = json.loads(raw)
+    except Exception:
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+    return str(payload.get("script_action_unit_id") or "").strip()
+
+
+def _shot_timing_weight(shot, script_units_by_id: dict[str, object]) -> float:
+    unit_id = _shot_script_action_unit_id(shot)
+    if unit_id and unit_id in script_units_by_id:
+        unit = script_units_by_id[unit_id]
+        try:
+            duration_ms = float(getattr(unit, "duration_ms", 0) or 0)
+        except Exception:
+            duration_ms = 0.0
+        if duration_ms > 0:
+            return max(0.35, duration_ms / 1000.0)
+    try:
+        return max(0.35, float(getattr(shot, "duration", 0.0) or 0.0))
+    except Exception:
+        return 0.35
+
+
+def _audio_mix_config(state: PipiState | None) -> dict:
+    output_cfg = ((state.config or {}).get("output", {}) if state and state.config else {}) or {}
+    cfg = dict(output_cfg.get("audio") or {})
+    cfg.setdefault("dynamic_ducking", True)
+    cfg.setdefault("duck_threshold", 0.045)
+    cfg.setdefault("duck_ratio", 8.0)
+    cfg.setdefault("duck_attack_ms", 25)
+    cfg.setdefault("duck_release_ms", 420)
+    return cfg
+
+
 def _adjust_audio_clip(
     in_path: str,
     target_duration: float,
@@ -342,6 +429,7 @@ def compose_video(state: PipiState, out_path: Path) -> RenderOutput:
 
     # 1) voice clips by segment_id
     voice_by_seg = {vc.segment_id: vc for vc in state.voice_clips}
+    action_units_by_seg = action_units_by_segment(state.action_units)
 
     # 2) 给每个 segment 生成对应的合成视频段
     # storyboard.shots 可能多个 shot 对应一个 segment - 我们按 segment 聚合
@@ -366,27 +454,30 @@ def compose_video(state: PipiState, out_path: Path) -> RenderOutput:
         seg_duration = vc.duration + gap
         seg_shots = shots_by_seg.get(seg.seg_id, [])
         if not seg_shots:
-            # 没分镜，用 code_video 兜底（应该不会发生，但稳一点）
-            from expression.visual.code_video import render as cv
+            # 没分镜时用本地结构动画兜底，不再生成旧 code_video 文字卡。
             from core.state import Shot
+            from expression.visual.vibe_motion import render as render_vibe_motion
             fake_shot = Shot(
                 segment_id=seg.seg_id, order=0, duration=seg_duration,
-                visual_engine="code_video", visual_prompt=seg.text[:50],
+                visual_engine="vibe_motion", visual_prompt=seg.text[:120],
             )
             tmp_path = work_dir / f"seg_{seg.seg_id}_fallback.mp4"
-            cv(fake_shot, str(tmp_path), state)
+            render_vibe_motion(fake_shot, str(tmp_path), state)
             seg_shots = [fake_shot]
             fake_shot.asset_path = str(tmp_path)
 
-        # 按 shot 的相对时长分配 segment 内时长
-        shot_dur_total = sum(sh.duration for sh in seg_shots) or seg_duration
+        # 按 action-unit 的相对时长分配 segment 内多个 shot。没有 action-unit
+        # 绑定时仍回落到原 shot.duration 权重，保持旧链路兼容。
+        segment_units = {unit.unit_id: unit for unit in action_units_by_seg.get(seg.seg_id, [])}
+        shot_weights = [_shot_timing_weight(sh, segment_units) for sh in seg_shots]
+        shot_dur_total = sum(shot_weights) or seg_duration
         per_shot: list[str] = []
         per_shot_source_audio: list[str] = []
         accum = 0.0
         for i, sh in enumerate(seg_shots):
             if not sh.asset_path:
                 continue
-            ratio = sh.duration / shot_dur_total
+            ratio = shot_weights[i] / shot_dur_total
             target = seg_duration * ratio if i < len(seg_shots) - 1 else (seg_duration - accum)
             target = max(target, 0.4)
             accum += target
@@ -467,21 +558,46 @@ def compose_video(state: PipiState, out_path: Path) -> RenderOutput:
         bgm_path = None
 
     final_audio = work_dir / "final_audio.m4a"
+    audio_mix_cfg = _audio_mix_config(state)
     if concat_source_audio and concat_source_audio.exists():
         try:
-            source_db = 0.0
+            film_cfg = ((state.config or {}).get("film_explainer", {}) or {})
+            output_audio_cfg = (((state.config or {}).get("output", {}) or {}).get("audio", {}) or {})
+            source_db = float(
+                output_audio_cfg.get(
+                    "source_audio_db_below_voice",
+                    film_cfg.get("source_audio_db_below_voice", 22.0),
+                )
+            )
         except Exception:
-            source_db = 0.0
+            source_db = 22.0
         mix_voice_bgm_and_source(
             str(concat_voice),
             bgm_path if bgm_path and Path(bgm_path).exists() else None,
             str(concat_source_audio),
             str(final_audio),
             total_duration,
+            bgm_db_below_voice=float(audio_mix_cfg.get("bgm_db_below_voice", 14.0)),
             source_db_below_voice=source_db,
+            dynamic_ducking=bool(audio_mix_cfg.get("dynamic_ducking", True)),
+            duck_threshold=float(audio_mix_cfg.get("duck_threshold", 0.045)),
+            duck_ratio=float(audio_mix_cfg.get("duck_ratio", 8.0)),
+            duck_attack_ms=int(audio_mix_cfg.get("duck_attack_ms", 25)),
+            duck_release_ms=int(audio_mix_cfg.get("duck_release_ms", 420)),
         )
     elif bgm_path and Path(bgm_path).exists():
-        mix_voice_and_bgm(str(concat_voice), bgm_path, str(final_audio), total_duration)
+        mix_voice_and_bgm(
+            str(concat_voice),
+            bgm_path,
+            str(final_audio),
+            total_duration,
+            bgm_db_below_voice=float(audio_mix_cfg.get("bgm_db_below_voice", 14.0)),
+            dynamic_ducking=bool(audio_mix_cfg.get("dynamic_ducking", True)),
+            duck_threshold=float(audio_mix_cfg.get("duck_threshold", 0.045)),
+            duck_ratio=float(audio_mix_cfg.get("duck_ratio", 8.0)),
+            duck_attack_ms=int(audio_mix_cfg.get("duck_attack_ms", 25)),
+            duck_release_ms=int(audio_mix_cfg.get("duck_release_ms", 420)),
+        )
     else:
         # 直接用 voice 作为最终音频
         subprocess.run(["cp", str(concat_voice), str(final_audio)], check=True)
@@ -525,7 +641,7 @@ def compose_video(state: PipiState, out_path: Path) -> RenderOutput:
         cmd = [
             ff, "-y",
             "-i", os.path.relpath(subtitle_source, work_dir),
-            "-vf", f"subtitles={rel_ass}",
+            "-vf", _subtitle_video_filter(state, rel_ass),
             "-c:v", "libx264", "-pix_fmt", "yuv420p",
             "-b:v", bitrate,
             "-c:a", "copy",
@@ -552,6 +668,7 @@ def compose_video(state: PipiState, out_path: Path) -> RenderOutput:
     actual_duration = _media_duration(out_path) or total_duration
     return RenderOutput(
         video_path=str(out_path),
+        audio_path=str(final_audio),
         duration=actual_duration,
         resolution=res,
         aspect=aspect,

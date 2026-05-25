@@ -31,7 +31,7 @@ _STOP = {
 }
 _FACT_PURPOSES = {"hook", "setup", "reveal", "evidence", "main_info", "data", "counter"}
 _COMMENTARY_PURPOSES = {"opinion", "takeaway", "utility", "cta", "outro", "punchline"}
-_SOURCE_KINDS = {"web_screenshot", "open_image", "animation_data"}
+_SOURCE_KINDS = {"web_screenshot", "open_image"}
 _AMBIENT_VIDEO_KINDS = {"semantic_clip", "video_clip", "open_video", "stock_video"}
 
 
@@ -255,7 +255,14 @@ def material_evidence_units(state: PipiState, *, limit: int = 14) -> list[dict[s
             seen.add(key)
             units.append(unit)
 
-    if state.research_pack:
+    writing_cfg = ((state.config or {}).get("writing", {}) or {})
+    visual_generation_cfg = ((state.config or {}).get("visual_generation", {}) or {})
+    local_animation_cfg = (visual_generation_cfg.get("local_animation", {}) or {})
+    allow_animation_units = bool(
+        writing_cfg.get("allow_animation_data_units", False)
+        or local_animation_cfg.get("enabled", False)
+    )
+    if allow_animation_units and state.research_pack:
         for idx, row in enumerate(state.research_pack.animation_data[:4], start=1):
             if not isinstance(row, dict):
                 continue
@@ -279,14 +286,31 @@ def material_evidence_units(state: PipiState, *, limit: int = 14) -> list[dict[s
 
     priority = {
         "web_screenshot": 0,
-        "animation_data": 1,
-        "semantic_clip": 3,
-        "video_clip": 4,
-        "open_video": 5,
-        "open_image": 6,
+        "semantic_clip": 1,
+        "video_clip": 2,
+        "open_video": 3,
+        "open_image": 4,
+        "animation_data": 9,
     }
     units.sort(key=lambda unit: (priority.get(str(unit.get("kind")), 9), str(unit.get("title") or "")))
-    return units[:limit]
+    try:
+        max_per_parent = int(writing_cfg.get("material_max_units_per_parent", 4))
+    except Exception:
+        max_per_parent = 4
+    max_per_parent = max(1, max_per_parent)
+    parent_counts: defaultdict[str, int] = defaultdict(int)
+    filtered: list[dict[str, Any]] = []
+    for unit in units:
+        parent = str(unit.get("parent_key") or unit.get("source_url") or unit.get("material_id") or "")
+        kind = str(unit.get("kind") or "")
+        if kind in _AMBIENT_VIDEO_KINDS and parent and parent_counts[parent] >= max_per_parent:
+            continue
+        if parent:
+            parent_counts[parent] += 1
+        filtered.append(unit)
+        if len(filtered) >= limit:
+            break
+    return filtered
 
 
 def material_contract(state: PipiState, *, limit: int = 14) -> dict[str, Any]:

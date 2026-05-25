@@ -31,9 +31,9 @@ def test_config_loads():
     s = Studio()
     assert s.brand_cfg.get("project") == "Pipi"
     assert s.studio_cfg.get("project") == "Pipi"
-    assert s.studio_cfg["pipeline"]["profile"] == "production"
+    assert s.studio_cfg["pipeline"]["profile"] == "production_core"
     assert s.studio_cfg["material_indexer"]["clip_embedding_enabled"] is False
-    assert s.studio_cfg["output"]["motion_renderer"]["provider"] == "native"
+    assert s.studio_cfg["output"]["motion_renderer"]["provider"] == "remotion"
 
 
 def test_pacing_no_segments():

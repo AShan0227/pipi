@@ -7,6 +7,7 @@ only worry about styling and placement.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Literal
 
 VisualContext = Literal["default", "screenshot", "video", "data-card"]
@@ -114,6 +115,149 @@ def _merge_orphan_cues(cues: list[SubtitleCue], config: SubtitleSegmenterConfig)
     return out
 
 
+def _merge_too_short_cues(cues: list[SubtitleCue], config: SubtitleSegmenterConfig) -> list[SubtitleCue]:
+    if len(cues) <= 1:
+        return cues
+    out: list[SubtitleCue] = []
+    idx = 0
+    while idx < len(cues):
+        cue = cues[idx]
+        duration_ms = cue.end_ms - cue.start_ms
+        if duration_ms >= config.min_event_ms:
+            out.append(cue)
+            idx += 1
+            continue
+        max_chars = _target_max_chars(config, cue.visual_context)
+        if idx + 1 < len(cues):
+            nxt = cues[idx + 1]
+            joiner = " " if cue.text[-1:].isascii() and nxt.text[:1].isascii() else ""
+            merged_text = f"{cue.text}{joiner}{nxt.text}".strip()
+            if visible_len(merged_text) <= max_chars + 4:
+                out.append(SubtitleCue(
+                    text=merged_text,
+                    start_ms=cue.start_ms,
+                    end_ms=nxt.end_ms,
+                    reason=f"{cue.reason}+short_duration_merge_next",
+                    cps=_cps(merged_text, cue.start_ms, nxt.end_ms),
+                    visual_context=cue.visual_context,
+                ))
+                idx += 2
+                continue
+        if out:
+            prev = out[-1]
+            joiner = " " if prev.text[-1:].isascii() and cue.text[:1].isascii() else ""
+            merged_text = f"{prev.text}{joiner}{cue.text}".strip()
+            if visible_len(merged_text) <= _target_max_chars(config, prev.visual_context) + 4:
+                out[-1] = SubtitleCue(
+                    text=merged_text,
+                    start_ms=prev.start_ms,
+                    end_ms=cue.end_ms,
+                    reason=f"{prev.reason}+short_duration_merge_prev",
+                    cps=_cps(merged_text, prev.start_ms, cue.end_ms),
+                    visual_context=prev.visual_context,
+                )
+                idx += 1
+                continue
+        out.append(cue)
+        idx += 1
+    return out
+
+
+_CAPTION_UNIT_RE = re.compile(r"[A-Za-z][A-Za-z0-9.+-]*|[\u4e00-\u9fff]|[0-9]+(?:\.[0-9]+)?%?|[^\s]")
+
+
+def _caption_units(text: str) -> list[str]:
+    return [match.group(0) for match in _CAPTION_UNIT_RE.finditer(text or "") if match.group(0).strip()]
+
+
+def _join_caption_units(units: list[str]) -> str:
+    out = ""
+    for unit in units:
+        if out and out[-1:].isascii() and out[-1:].isalnum() and unit[:1].isascii() and unit[:1].isalnum():
+            out += " "
+        out += unit
+    return out.strip()
+
+
+def _rebalance_orphan_cues(cues: list[SubtitleCue], config: SubtitleSegmenterConfig) -> list[SubtitleCue]:
+    """Move a tiny tail fragment back onto a readable phrase boundary.
+
+    The normal orphan merge is intentionally conservative about maximum
+    characters. For Chinese captions this can leave a final 2-3 character tail
+    such as "模式里". In that case the better captioning move is to borrow the
+    last word/chars from the previous cue, not to show a separate orphan.
+    """
+    if len(cues) <= 1:
+        return cues
+    out = list(cues)
+    max_chars = _target_max_chars(config, out[-1].visual_context)
+
+    idx = 1
+    while idx < len(out):
+        cue = out[idx]
+        if visible_len(cue.text) >= config.min_visual_len:
+            idx += 1
+            continue
+        prev = out[idx - 1]
+        prev_units = _caption_units(prev.text)
+        cue_units = _caption_units(cue.text)
+        if len(prev_units) < 2 or not cue_units:
+            idx += 1
+            continue
+
+        moved: list[str] = []
+        remaining_prev = list(prev_units)
+        while (
+            remaining_prev
+            and visible_len(_join_caption_units(cue_units)) < config.min_visual_len
+            and visible_len(_join_caption_units(remaining_prev)) > config.min_visual_len
+        ):
+            moved.insert(0, remaining_prev.pop())
+
+        if not moved:
+            idx += 1
+            continue
+        new_prev_text = _join_caption_units(remaining_prev)
+        new_cue_text = _join_caption_units([*moved, *cue_units])
+        if (
+            visible_len(new_prev_text) < config.min_visual_len
+            or visible_len(new_cue_text) < config.min_visual_len
+            or visible_len(new_prev_text) > max_chars + 2
+            or visible_len(new_cue_text) > max_chars + 2
+        ):
+            idx += 1
+            continue
+
+        prev_len = max(1, visible_len(prev.text))
+        moved_len = max(1, visible_len(_join_caption_units(moved)))
+        move_ms = int((prev.end_ms - prev.start_ms) * min(0.45, moved_len / prev_len))
+        boundary = prev.end_ms - max(120, move_ms)
+        boundary = max(boundary, prev.start_ms + config.min_event_ms)
+        boundary = min(boundary, cue.end_ms - config.min_event_ms)
+        if boundary <= prev.start_ms or boundary >= cue.end_ms:
+            idx += 1
+            continue
+
+        out[idx - 1] = SubtitleCue(
+            text=new_prev_text,
+            start_ms=prev.start_ms,
+            end_ms=boundary,
+            reason=f"{prev.reason}+tail_orphan_rebalance",
+            cps=_cps(new_prev_text, prev.start_ms, boundary),
+            visual_context=prev.visual_context,
+        )
+        out[idx] = SubtitleCue(
+            text=new_cue_text,
+            start_ms=boundary,
+            end_ms=cue.end_ms,
+            reason=f"{cue.reason}+tail_orphan_rebalance",
+            cps=_cps(new_cue_text, boundary, cue.end_ms),
+            visual_context=cue.visual_context,
+        )
+        idx += 1
+    return out
+
+
 def _cap_overlong_cues(
     cues: list[SubtitleCue],
     *,
@@ -154,6 +298,68 @@ def _cap_overlong_cues(
             cps=_cps(cue.text, cue.start_ms, end),
             visual_context=cue.visual_context,
         ))
+    return out
+
+
+def _stretch_short_cue_starts(
+    cues: list[SubtitleCue],
+    *,
+    segment_start_ms: int,
+    config: SubtitleSegmenterConfig,
+) -> list[SubtitleCue]:
+    """Borrow tiny leading gaps so near-minimum cues stay readable.
+
+    Word boundaries are allowed to lead the actual spoken word by a few frames;
+    this is preferable to flashing a 500ms final cue when the configured floor
+    is 520ms. The function is intentionally conservative and never overlaps
+    neighboring cues.
+    """
+    if not cues:
+        return cues
+    out = list(cues)
+    for idx, cue in enumerate(out):
+        duration = cue.end_ms - cue.start_ms
+        if duration >= config.min_event_ms:
+            continue
+        prev_end = out[idx - 1].end_ms if idx > 0 else segment_start_ms
+        available = max(0, cue.start_ms - prev_end)
+        deficit = config.min_event_ms - duration
+        shift = min(deficit, available, 180)
+        if shift <= 0 and idx > 0:
+            prev = out[idx - 1]
+            prev_duration = prev.end_ms - prev.start_ms
+            borrowable = max(0, prev_duration - config.min_event_ms)
+            shift = min(deficit, borrowable, 180)
+            if shift > 0:
+                new_start = cue.start_ms - shift
+                out[idx - 1] = SubtitleCue(
+                    text=prev.text,
+                    start_ms=prev.start_ms,
+                    end_ms=new_start,
+                    reason=f"{prev.reason}+readability_borrow",
+                    cps=_cps(prev.text, prev.start_ms, new_start),
+                    visual_context=prev.visual_context,
+                )
+                out[idx] = SubtitleCue(
+                    text=cue.text,
+                    start_ms=new_start,
+                    end_ms=cue.end_ms,
+                    reason=f"{cue.reason}+readability_lead",
+                    cps=_cps(cue.text, new_start, cue.end_ms),
+                    visual_context=cue.visual_context,
+                )
+            continue
+        if shift <= 0:
+            continue
+        new_start = cue.start_ms - shift
+        out[idx] = SubtitleCue(
+            text=cue.text,
+            start_ms=new_start,
+            end_ms=cue.end_ms,
+            reason=f"{cue.reason}+readability_lead",
+            cps=_cps(cue.text, new_start, cue.end_ms),
+            visual_context=cue.visual_context,
+        )
     return out
 
 
@@ -226,11 +432,18 @@ def segment_subtitles(
 
     cues = _build_cues_from_events(events, reason=reason, visual_context=visual_context)
     cues = _merge_orphan_cues(cues, config)
+    cues = _merge_too_short_cues(cues, config)
+    cues = _rebalance_orphan_cues(cues, config)
     cues = _cap_overlong_cues(
         cues,
         segment_end_ms=segment_end_ms,
         config=config,
         visual_context=visual_context,
+    )
+    cues = _stretch_short_cue_starts(
+        cues,
+        segment_start_ms=segment_start_ms,
+        config=config,
     )
     return cues
 

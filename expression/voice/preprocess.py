@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import re
 
+from rendering.subtitle_terms import normalize_ai_terms
+
 # AI 圈常见英文 → 中文映射（直接换 vs. 字母拼读）
 TERM_MAP = {
     # 公司
@@ -44,11 +46,14 @@ TERM_MAP = {
     "Claude Sonnet": "Claude Sonnet",
     "Claude Haiku": "Claude Haiku",
     "Claude": "Claude",
+    "Gemini 3.5 Flash": "Gemini 3.5 Flash",
+    "Gemini 3.5": "Gemini 3.5",
     "Gemini 3": "Gemini 3",
     "Gemini": "Gemini",
     "Llama": "Llama",
     "DeepSeek-R1": "DeepSeek R 1",
     "DeepSeek": "DeepSeek",
+    "Qwen 3.7": "Qwen 3.7",
     "Qwen": "通义千问",
     "Sora": "Sora",
     "Veo": "Veo",
@@ -101,6 +106,8 @@ TERM_MAP = {
     "Claude Code": "Claude Code",
     "ChatGPT": "ChatGPT",
     "Codex": "Codex",
+    "Cursor Composer 2.5": "Cursor Composer 2.5",
+    "Cursor Composer": "Cursor Composer",
     "Transformers": "Transformers",
     "transformers": "Transformers",
     "Stainless": "Stainless",
@@ -136,8 +143,10 @@ TERM_MAP = {
     # 云/算力/产品
     "AGI": "通用人工智能",
     "ASI": "超级智能",
+    "Azure OpenAI": "Azure OpenAI",
     "Azure": "Azure",
     "AWS": "A W S",
+    "GCP Vertex AI": "G C P Vertex A I",
     "GCP": "G C P",
     "Cloud": "云",
     "Oracle": "Oracle",
@@ -220,15 +229,19 @@ def _contains_cjk(text: str) -> bool:
     return bool(re.search(r"[\u4e00-\u9fff]", str(text or "")))
 
 
+def _preserve_english_terms(target_language: str | None) -> bool:
+    return str(target_language or "").lower() in {"en", "mixed"}
+
+
 def _replace_terms(text: str, *, target_language: str | None = None) -> str:
     """替换术语 - 长 key 优先"""
-    english_mode = str(target_language or "").lower() == "en"
+    preserve_terms = _preserve_english_terms(target_language)
     keys = sorted(TERM_MAP.keys(), key=len, reverse=True)
     for k in keys:
         if not k:
             continue
         replacement = TERM_MAP[k]
-        if english_mode and _contains_cjk(replacement):
+        if preserve_terms and _contains_cjk(replacement):
             replacement = k
         # ASCII 术语必须按词边界替换，避免 PRDDeepSeek 被 PR 误切。
         if re.fullmatch(r"[A-Za-z0-9 ._+&/-]+", k):
@@ -325,10 +338,27 @@ def _englishize_cjk_fragments(text: str, *, target_language: str | None = None) 
 
 def _normalize_model_spacing(text: str) -> str:
     """Make mixed Chinese/English model names easier for TTS to parse."""
+    text = normalize_ai_terms(text)
+    text = re.sub(r"\bAIIDE\b", "AI IDE", text)
+    text = re.sub(r"(?i)\bchain\s*-\s*of\s*-\s*thought\b", "Chain-of-Thought", text)
+    text = re.sub(r"(?i)\bflashpreview\b", "flash preview", text)
+    text = re.sub(r"(?i)\bbuilding\s*blocks\b", "building blocks", text)
+    text = re.sub(r"(?i)\bbuildingblocks\b", "building blocks", text)
+    text = re.sub(r"(?i)(?<![A-Za-z])(Gemini)\s*(\d(?:\.\d+)?)\s*(Flash|Pro|Preview)\b", r"\1 \2 \3", text)
+    text = re.sub(r"(?i)\bImportantcaveat\b", "Important caveat", text)
+    text = re.sub(r"(?i)\bThetopicis\b", "The topic is", text)
+    text = re.sub(r"(?i)\bison\b", "is on", text)
+    text = re.sub(r"(?<=[a-z])\.(?=[A-Z])", ". ", text)
+    text = re.sub(r"(?i)(?<![A-Za-z])Git\s+Hub\s*(?=trending)", "GitHub ", text)
+    text = re.sub(r"(?i)\bGitHub\s*trending\b", "GitHub trending", text)
+    text = re.sub(r"(?<![A-Za-z])Git\s+Hub\b", "GitHub", text)
     text = re.sub(r"(?<![A-Za-z])(Claude)(Opus|Sonnet|Haiku)(?=\d|\b)", r"\1 \2", text)
     text = re.sub(r"(?<![A-Za-z])(Claude\s+(?:Opus|Sonnet|Haiku))(\d)", r"\1 \2", text)
     text = re.sub(r"(?<![A-Za-z])(ChatGPT)(\d)", r"\1 \2", text)
     text = re.sub(r"(?<![A-Za-z])(GPT)(\d)", r"\1 \2", text)
+    text = re.sub(r"(?<![A-Za-z])(Qwen)(\d)", r"\1 \2", text)
+    text = re.sub(r"(?<![A-Za-z])(Gemini)(\d)", r"\1 \2", text)
+    text = re.sub(r"(?<![A-Za-z])(Deep)\s+(Mind)(?![A-Za-z])", r"\1\2", text)
     text = re.sub(r"([\u4e00-\u9fff])([A-Za-z0-9])", r"\1 \2", text)
     text = re.sub(r"([A-Za-z0-9])([\u4e00-\u9fff])", r"\1 \2", text)
     return text
@@ -402,6 +432,7 @@ def for_tts(text: str, purpose: str | None = None, target_language: str | None =
 
 SUBTITLE_ACRONYM_MAP = {
     "A I": "AI",
+    "I D E": "IDE",
     "A G I": "AGI",
     "A S I": "ASI",
     "A P I": "API",
@@ -427,6 +458,7 @@ SUBTITLE_ACRONYM_MAP = {
     "R L A I F": "RLAIF",
     "R L H F": "RLHF",
     "R O I": "ROI",
+    "R T": "RT",
     "S D K": "SDK",
     "S W E": "SWE",
     "T A M": "TAM",

@@ -1,16 +1,14 @@
 """Editor (剪辑) - 把所有 voice + visual + bgm + 字幕拼成最终视频"""
 from __future__ import annotations
 
-import shutil
 import json
+import shutil
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
 from core.state import PipiState
-from rendering.timeline import compose_video
-from rendering.timeline import timeline_transitions_enabled
-
+from rendering.timeline import compose_video, timeline_transitions_enabled
 
 REAL_MATERIAL_ENGINES = {"broll", "clip_search", "screenshot", "screen_capture"}
 
@@ -36,7 +34,7 @@ def _pre_render_audit(state: PipiState) -> dict:
             payload = json.loads(str(getattr(shot, "visual_prompt", "") or "{}"))
         except Exception:
             return None
-        if not isinstance(payload, dict) or payload.get("kind") not in {"semantic_clip", "video_clip"}:
+        if not isinstance(payload, dict) or payload.get("kind") not in {"semantic_clip", "video_clip", "film_clip"}:
             return None
         try:
             start = float(payload.get("start_seconds"))
@@ -63,15 +61,25 @@ def _pre_render_audit(state: PipiState) -> dict:
         for value in [sh.transition_in, sh.transition_out]
         if value
     )
+    action_unit_by_id = {unit.unit_id: unit for unit in getattr(state, "action_units", [])}
+
+    def expected_shot_duration(shot) -> float:
+        action_unit_id = str(getattr(shot, "action_unit_id", "") or "").strip()
+        unit = action_unit_by_id.get(action_unit_id)
+        if unit and getattr(unit, "duration_ms", 0):
+            return max(0.35, float(unit.duration_ms) / 1000.0)
+        return float(getattr(shot, "duration", 0.0) or 0.0)
+
     overlong_action_unit_shots = [
         {
             "shot_id": sh.shot_id,
-            "duration": round(float(sh.duration or 0.0), 3),
+            "duration": round(expected_shot_duration(sh), 3),
             "clip_duration": round(float(clip_duration), 3),
+            "action_unit_id": str(getattr(sh, "action_unit_id", "") or ""),
         }
         for sh in shots
         if (clip_duration := indexed_clip_duration(sh)) is not None
-        and float(sh.duration or 0.0) > clip_duration + 0.35
+        and expected_shot_duration(sh) > clip_duration + 0.35
     ]
     motion_specs = sum(1 for sh in shots if getattr(sh, "motion_spec", None))
     report = {

@@ -6,6 +6,7 @@ PIPI 的产品定位：可信知识内容的 Evidence-to-Clip 系统。
 
 ## Engineering Memory
 
+- 产品总手册：`data/product_knowledge/pipi_product_manual.md`
 - 2026-05-13 全链路压测与质量修复基准：`data/product_knowledge/engineering_memory_2026-05-13.md`
 - 2026-05-13 全功能升级审计与路线图：`docs/plans/full-function-upgrade-audit-2026-05-13.md`
 - 2026-05-13 双人口播与前端工作台方案：`docs/plans/dual-host-and-studio-frontend-plan-2026-05-13.md`

@@ -1,7 +1,7 @@
 from pathlib import Path
 
 from agents import motion_designer
-from core.state import PipiState, Script, Segment, Shot, Storyboard
+from core.state import MaterialAsset, MaterialPack, PipiState, Script, Segment, Shot, Storyboard
 
 
 def _state(tmp_path: Path) -> PipiState:
@@ -26,7 +26,7 @@ def _state(tmp_path: Path) -> PipiState:
             "data_dir": str(tmp_path / "data"),
             "motion_designer": {
                 "enabled": True,
-                "apply_to_engines": ["screenshot", "broll", "code_video"],
+                "apply_to_engines": ["screenshot", "broll"],
                 "max_screen_text_chars": 8,
                 "write_report": True,
             },
@@ -86,7 +86,65 @@ def test_motion_designer_writes_structured_specs_without_copying_full_narration(
     assert any(dec.agent == "motion_designer" and dec.decision_type == "motion_specs" for dec in state.decisions)
 
 
-def test_motion_designer_covers_generated_visual_engines_by_default(tmp_path: Path):
+def test_motion_designer_binds_brand_asset_layers_to_publish_safe_paths(tmp_path: Path):
+    icon = tmp_path / "openai.svg"
+    icon.write_text("<svg xmlns='http://www.w3.org/2000/svg'/>", encoding="utf-8")
+    state = _state(tmp_path)
+    state.material_pack = MaterialPack(
+        topic_id="topic_1",
+        assets=[
+            MaterialAsset(
+                asset_id="brand_openai_label",
+                kind="brand_label",
+                provider="asset_scout",
+                title="OpenAI",
+                local_path=str(icon),
+                status="ready",
+                license="reference_label_only",
+                mime_type="image/svg+xml",
+                metadata={
+                    "brand_asset": {
+                        "asset_id": "brand_openai_label",
+                        "entity_name": "OpenAI",
+                        "entity_slug": "openai",
+                        "license": {
+                            "license_status": "reference_label_only",
+                            "usage_scope": ["preview", "publish"],
+                        },
+                    },
+                    "publish_safe": True,
+                },
+            )
+        ],
+    )
+    state.storyboard.shots[0].motion_prompt_plan = {
+        "schema": "pipi.motion_prompt.v1",
+        "motion_spec_draft": {
+            "visual_spec": "pipi.motion.v1",
+            "component": "brand_asset_scene",
+            "preset": "brand_cover_collision",
+            "asset_layers": [
+                {"id": "hero", "type": "brand_icon", "text": "OpenAI", "x": 0.5, "y": 0.42, "scale": 1.1},
+            ],
+            "duration": 3.0,
+            "fit_mode": "cinematic_contain",
+            "look": "news_clean",
+            "camera_motion": "none",
+        },
+        "constraints": {"max_callouts": 0},
+    }
+
+    state = motion_designer.run(state)
+    layer = state.storyboard.shots[0].motion_spec["asset_layers"][0]
+    decision = next(dec for dec in state.decisions if dec.agent == "motion_designer" and dec.decision_type == "motion_specs")
+
+    assert layer["asset_id"] == "brand_openai_label"
+    assert layer["path"] == str(icon)
+    assert "publish" in layer["usage_scope"]
+    assert decision.chosen["bound_brand_asset_layers"] == 1
+
+
+def test_motion_designer_skips_generated_visual_engines_by_default(tmp_path: Path):
     hook = Segment(
         seg_id="seg_hook",
         order=1,
@@ -128,7 +186,5 @@ def test_motion_designer_covers_generated_visual_engines_by_default(tmp_path: Pa
     state = motion_designer.run(state)
     hook_shot, takeaway_shot = state.storyboard.shots
 
-    assert hook_shot.motion_spec["preset"] == "brand_cover_collision"
-    assert hook_shot.motion_spec["component"] == "brand_asset_scene"
-    assert takeaway_shot.motion_spec["preset"] == "takeaway_asset_stack"
-    assert takeaway_shot.motion_spec["component"] == "takeaway_pulse"
+    assert hook_shot.motion_spec == {}
+    assert takeaway_shot.motion_spec == {}

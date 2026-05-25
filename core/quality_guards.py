@@ -42,6 +42,8 @@ VALID_VISUAL_ENGINES = {
     "screenshot",
     "animation",
     "html_anim",
+    "motion_spec",
+    "vibe_motion",
     "blank",
 }
 
@@ -434,6 +436,11 @@ TRUNCATED_TAIL_REPAIRS = {
     "关键背": "关键背景",
     "钱、人、算力、企": "钱、人、算力、企业客户",
     "谁聪": "谁聪明",
+    "出事以后": "出事以后谁负责",
+    "它出错以后": "它出错以后谁负责",
+    "不是谁更会聊": "不是谁更会聊，而是谁能进真实业务流",
+    "以前你调模型": "以前你调模型，现在你调的是一整套执行流程",
+    "以前AI像副驾驶": "以前AI像副驾驶，现在更像审稿人",
     "Claude好": "Claude好不好用",
     "搅动牌": "搅动牌桌",
     "Anthr": "Anthropic",
@@ -527,6 +534,9 @@ def clean_script_text(text: str) -> str:
         )
     cleaned = re.sub(r"[，,]\s*([。！？!?])", r"\1", cleaned)
     cleaned = re.sub(r"([。！？!?]){2,}", r"\1", cleaned)
+    cleaned = re.sub(r"(?i)api\s*ke\b", "API key", cleaned)
+    cleaned = re.sub(r"(?i)api\s*key\b", "API key", cleaned)
+    cleaned = cleaned.replace("免费API key", "免费 API key")
     cleaned = repair_truncated_script_text(cleaned)
     if english_only:
         cleaned = (
@@ -693,6 +703,16 @@ def enforce_script_guards(
         else:
             seg.estimated_duration = _speech_duration(seg.text)
     script = _fit_script_to_target(script, target_length_seconds)
+    # Length fitting may trim a sentence after the first clean pass. Run the
+    # public-copy guard one more time so TTS never receives half a thought like
+    # “出事以后” or “不是谁更会聊”.
+    for seg in script.segments:
+        seg.text = clean_script_text(seg.text)
+        if seg.purpose == "hook":
+            seg.estimated_duration = min(3.0, _speech_duration(seg.text))
+        else:
+            seg.estimated_duration = _speech_duration(seg.text)
+    script.outro = clean_script_text(script.outro)
     script.estimated_duration = sum(s.estimated_duration for s in script.segments)
     return script
 
@@ -833,7 +853,19 @@ def _numeric_fact_payload(seg_text: str) -> dict | None:
 
 
 def _ensure_numeric_fact_animation_shots(shots: list[Shot], segment_by_id: dict[str, object]) -> list[Shot]:
-    """Add a reusable data animation when a segment contains multiple facts."""
+    """Do not auto-insert standalone fact cards.
+
+    Numeric facts should be expressed as callouts over real screenshots/video or
+    as explicit transparent overlay assets. Auto-generated ``fact_grid`` shots
+    were repeatedly producing low-quality text/data cards in finished videos.
+    """
+    for order, shot in enumerate(shots, start=1):
+        shot.order = order
+    return shots
+
+
+def _legacy_ensure_numeric_fact_animation_shots(shots: list[Shot], segment_by_id: dict[str, object]) -> list[Shot]:
+    """Deprecated: old reusable data animation insertion kept for reference."""
     out: list[Shot] = []
     inserted_segments: set[str] = set()
     has_fact_grid_by_segment: set[str] = set()
@@ -1173,13 +1205,6 @@ def _rebalance_source_backed_shots(
 
         seg = seg_for(shot)
         seg_text = f"{seg.text if seg else ''} {shot.caption_overlay or ''}"
-        payload, animation_i = _next_from(animation_data, animation_i)
-        if payload and _has_number_signal(seg_text):
-            shot.visual_engine = "animation"
-            shot.visual_prompt = json.dumps(payload, ensure_ascii=False)
-            shot.caption_overlay = str(payload.get("title") or payload.get("label") or "关键数字")[:14]
-            continue
-
         target, screenshot_i = _next_unused_target(screenshot_targets, screenshot_i, used_screenshot_urls)
         if target:
             _apply_screenshot_target(shot, target, seg.text if seg else shot.visual_prompt)
@@ -1410,17 +1435,18 @@ def enforce_storyboard_guards(
         elif shot.visual_engine in {"freeze_frame", "reaction"}:
             _demote_text_card_shot(shot, seg_text)
         elif explicit_animation:
-            shot.visual_engine = "animation"
+            shot.visual_engine = "blank"
+            shot.visual_prompt = "standalone_animation_disabled_use_overlay_assets"
+            shot.caption_overlay = ""
         elif purpose == "data" or shot.visual_engine == "animation":
             payload, animation_i = _next_from(animation_data, animation_i)
             if payload:
-                shot.visual_engine = "animation"
-                shot.visual_prompt = json.dumps(payload, ensure_ascii=False)
-                shot.caption_overlay = (payload.get("title") or payload.get("label") or "关键数字")[:14]
+                shot.visual_engine = "blank"
+                shot.visual_prompt = "standalone_data_animation_disabled_use_overlay_assets"
+                shot.caption_overlay = ""
             else:
-                shot.visual_engine = "code_video" if _has_number_signal(seg_text) else "image_motion"
-                if shot.visual_engine == "code_video":
-                    _ensure_structured_code_prompt(shot, seg_text)
+                shot.visual_engine = "image_motion"
+                shot.caption_overlay = ""
         elif shot.visual_engine == "screenshot" and prompt_has_url:
             pass
         elif purpose in {"setup", "evidence", "reveal"} and screenshot_targets:
@@ -1469,9 +1495,10 @@ def enforce_storyboard_guards(
                 storyboard.shots[0].visual_prompt,
             )
             storyboard.shots[0].caption_overlay = ""
-        if animation_data and len(storyboard.shots) > 1:
-            storyboard.shots[1].visual_engine = "animation"
-            storyboard.shots[1].visual_prompt = json.dumps(animation_data[0], ensure_ascii=False)
+        if screenshot_targets and len(storyboard.shots) > 1:
+            storyboard.shots[1].visual_engine = "screenshot"
+            storyboard.shots[1].visual_prompt = str(screenshot_targets[0].get("url"))
+            storyboard.shots[1].caption_overlay = ""
         if screenshot_targets and len(storyboard.shots) > 2:
             storyboard.shots[2].visual_engine = "screenshot"
             storyboard.shots[2].visual_prompt = str(screenshot_targets[0].get("url"))

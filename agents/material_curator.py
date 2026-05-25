@@ -20,9 +20,11 @@ from core.footage_policy import (
 )
 from core.material_contract import bind_script_to_material
 from core.material_memory import search as search_material_memory
+from core.material_source_router import is_director_eligible
+from core.segment_alignment import action_units_by_segment, refresh_script_action_units
 from core.segment_contract import refresh_segment_contracts
 from core.story_package import build_story_package, save_story_package
-from core.state import MaterialAsset, PipiState, Segment
+from core.state import MaterialAsset, PipiState, ScriptActionUnit, Segment
 from core.visual_semantics import cosine, open_clip_text_embedding
 
 
@@ -110,6 +112,21 @@ def _segment_query(segment: Segment) -> str:
             segment.text,
             segment.visual_hint,
             segment.visual_style,
+            " ".join(segment.expected_comments or []),
+        ]
+    )
+
+
+def _action_unit_query(segment: Segment, unit: ScriptActionUnit | None) -> str:
+    if unit is None:
+        return _segment_query(segment)
+    return " ".join(
+        [
+            segment.purpose,
+            unit.purpose,
+            unit.text,
+            " ".join(unit.keywords),
+            segment.visual_hint,
             " ".join(segment.expected_comments or []),
         ]
     )
@@ -331,6 +348,7 @@ def _candidate_clips(assets: list[MaterialAsset]) -> list[MaterialAsset]:
         if asset.kind == "video_clip"
         and asset.status == "ready"
         and asset.local_path
+        and is_director_eligible(asset, default=True)
         and Path(asset.local_path).expanduser().exists()
     ]
 
@@ -426,13 +444,16 @@ def _build_semantic_clip(
     *,
     score: float,
     matched_terms: list[str],
+    query_text: str | None = None,
+    script_action_unit: ScriptActionUnit | None = None,
 ) -> MaterialAsset:
     meta = dict(clip.metadata or {})
-    query = _segment_query(segment)
+    query = query_text or _segment_query(segment)
     material_role = role_for_asset_kind(clip.kind, purpose=segment.purpose)
     source_audio_policy = source_audio_policy_for_role(material_role)
     action_units = action_units_from_metadata(meta)
     action_unit = preferred_action_unit(meta)
+    script_unit_payload = script_action_unit.model_dump() if script_action_unit else None
     return MaterialAsset(
         kind="semantic_clip",
         provider=f"{clip.provider}:semantic",
@@ -454,6 +475,10 @@ def _build_semantic_clip(
             "source_audio_policy": source_audio_policy,
             "action_units": action_units,
             "action_unit_id": str((action_unit or {}).get("unit_id") or ""),
+            "script_action_unit_id": script_action_unit.unit_id if script_action_unit else "",
+            "script_action_unit_purpose": script_action_unit.purpose if script_action_unit else "",
+            "script_action_unit_text": script_action_unit.text if script_action_unit else "",
+            "script_action_unit": script_unit_payload,
             "query_text": query,
             "match_score": round(score, 4),
             "matched_terms": matched_terms,
@@ -469,6 +494,9 @@ def run(state: PipiState) -> PipiState:
     cfg = state.config.get("material_curator", {})
     if cfg.get("enabled", True) is False:
         return state
+    if not state.action_units:
+        refresh_script_action_units(state, stage="material_curator_prevoice", add_decision=False)
+    units_by_segment = action_units_by_segment(state.action_units)
 
     recalled_memory_clips = _recall_memory_clips(state, cfg)
     if recalled_memory_clips:
@@ -477,6 +505,7 @@ def run(state: PipiState) -> PipiState:
     clips = _candidate_clips(state.material_pack.assets)
     if not clips:
         state.story_package = build_story_package(state)
+        refresh_script_action_units(state, stage="material_curator", add_decision=False)
         refresh_segment_contracts(state, stage="material_curator")
         story_package_path = save_story_package(state)
         coverage = state.story_package.get("material_coverage", {}) if state.story_package else {}
@@ -539,55 +568,69 @@ def run(state: PipiState) -> PipiState:
         purpose = (segment.purpose or "").lower()
         if purpose in {"hook", "punchline", "cta", "outro", "data"}:
             continue
-        query = _segment_query(segment)
-        ranked: list[tuple[float, list[str], MaterialAsset]] = []
-        for clip in clips:
-            parent = _parent_key(clip)
-            clip_key = _clip_key(clip)
-            visual_key = _visual_diversity_key(clip)
-            scene_key = _source_scene_key(clip)
-            if clip_reuse[clip_key] >= max_reuse_per_clip:
-                continue
-            if video_reuse[parent] >= max_reuse_per_video:
-                continue
-            if visual_reuse[visual_key] >= max_reuse_per_visual_signature:
-                continue
-            if scene_key and scene_reuse[scene_key] >= max_reuse_per_source_scene:
-                continue
-            score, matched = _score(query, clip, cfg)
-            # Prefer real video for source-heavy narrative beats.
-            if purpose in {"setup", "evidence", "reveal", "info_point"}:
-                score += 0.03
-            if video_reuse[parent]:
-                score -= min(0.18, 0.06 * video_reuse[parent])
-            if not _meaningful_terms(matched):
-                continue
-            if score >= min_score:
-                ranked.append((score, matched, clip))
-        ranked.sort(key=lambda row: row[0], reverse=True)
         picked = 0
-        for score, matched, clip in ranked:
-            clip_key = _clip_key(clip)
-            if clip_reuse[clip_key] >= max_reuse_per_clip:
-                continue
-            key = (segment.seg_id, clip_key)
-            if key in existing:
-                continue
-            semantic_clips.append(
-                _build_semantic_clip(segment, clip, score=score, matched_terms=matched)
-            )
-            existing.add(key)
-            parent = _parent_key(clip)
-            visual_key = _visual_diversity_key(clip)
-            scene_key = _source_scene_key(clip)
-            video_reuse[parent] += 1
-            clip_reuse[clip_key] += 1
-            visual_reuse[visual_key] += 1
-            if scene_key:
-                scene_reuse[scene_key] += 1
-            picked += 1
+        segment_units = units_by_segment.get(segment.seg_id) or []
+        query_units: list[ScriptActionUnit | None] = segment_units or [None]
+        for script_unit in query_units:
             if picked >= max_per_segment or len(semantic_clips) >= max_assignments:
                 break
+            query = _action_unit_query(segment, script_unit)
+            ranked: list[tuple[float, list[str], MaterialAsset]] = []
+            for clip in clips:
+                parent = _parent_key(clip)
+                clip_key = _clip_key(clip)
+                visual_key = _visual_diversity_key(clip)
+                scene_key = _source_scene_key(clip)
+                if clip_reuse[clip_key] >= max_reuse_per_clip:
+                    continue
+                if video_reuse[parent] >= max_reuse_per_video:
+                    continue
+                if visual_reuse[visual_key] >= max_reuse_per_visual_signature:
+                    continue
+                if scene_key and scene_reuse[scene_key] >= max_reuse_per_source_scene:
+                    continue
+                score, matched = _score(query, clip, cfg)
+                # Prefer real video for source-heavy narrative beats.
+                if purpose in {"setup", "evidence", "reveal", "info_point"}:
+                    score += 0.03
+                if script_unit and script_unit.purpose in {"evidence", "data", "hook"}:
+                    score += 0.02
+                if video_reuse[parent]:
+                    score -= min(0.18, 0.06 * video_reuse[parent])
+                if not _meaningful_terms(matched):
+                    continue
+                if score >= min_score:
+                    ranked.append((score, matched, clip))
+            ranked.sort(key=lambda row: row[0], reverse=True)
+            for score, matched, clip in ranked:
+                clip_key = _clip_key(clip)
+                if clip_reuse[clip_key] >= max_reuse_per_clip:
+                    continue
+                key = (segment.seg_id, clip_key)
+                if key in existing:
+                    continue
+                semantic_clips.append(
+                    _build_semantic_clip(
+                        segment,
+                        clip,
+                        score=score,
+                        matched_terms=matched,
+                        query_text=query,
+                        script_action_unit=script_unit,
+                    )
+                )
+                existing.add(key)
+                parent = _parent_key(clip)
+                visual_key = _visual_diversity_key(clip)
+                scene_key = _source_scene_key(clip)
+                video_reuse[parent] += 1
+                clip_reuse[clip_key] += 1
+                visual_reuse[visual_key] += 1
+                if scene_key:
+                    scene_reuse[scene_key] += 1
+                picked += 1
+                if picked >= max_per_segment or len(semantic_clips) >= max_assignments:
+                    break
         if len(semantic_clips) >= max_assignments:
             break
 
@@ -613,6 +656,7 @@ def run(state: PipiState) -> PipiState:
                 writing_cfg["rewrite_unbacked_segments"] = old_rewrite
 
     state.story_package = build_story_package(state)
+    refresh_script_action_units(state, stage="material_curator", add_decision=False)
     refresh_segment_contracts(state, stage="material_curator")
     story_package_path = save_story_package(state)
     coverage = state.story_package.get("material_coverage", {}) if state.story_package else {}

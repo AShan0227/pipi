@@ -37,6 +37,7 @@ dependencies = [
     "playwright>=1.48",
     "faster-whisper>=1.0",
     "wordninja>=2.0",
+    "jieba>=0.42.1",
 ]
 
 [project.optional-dependencies]
@@ -52,6 +53,9 @@ whisper = [
 subtitle-refine = [
     "stable-ts>=2.19",
     "whisperx>=3.1",
+]
+subtitle-cn = [
+    "funasr>=1.1",
 ]
 voice = [
     "indextts",

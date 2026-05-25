@@ -24,6 +24,23 @@ from agents import (
     critic,
     vision_critic,
     publisher,
+    film_ingestor,
+    film_asr_subtitle_extractor,
+    film_scene_vector_index,
+    film_character_tracker,
+    film_semantic_analyzer,
+    film_story_analyzer,
+    film_hook_selector,
+    film_visual_hook_analyzer,
+    film_teaser_hook,
+    film_screenwriter,
+    film_story_screenwriter_llm,
+    film_clip_binder,
+    semantic_film_clip_binder,
+    film_director,
+    film_rights_guard,
+    film_qc_report,
+    film_preview_review_loop,
 )
 
 __all__ = [
@@ -34,4 +51,9 @@ __all__ = [
     "material_backfill",
     "director", "quality_repair", "motion_prompt_planner", "motion_designer", "editor", "critic",
     "vision_critic", "publisher",
+    "film_asr_subtitle_extractor", "film_ingestor", "film_scene_vector_index",
+    "film_character_tracker", "film_semantic_analyzer", "film_story_analyzer",
+    "film_hook_selector", "film_visual_hook_analyzer", "film_teaser_hook", "film_screenwriter", "film_story_screenwriter_llm",
+    "film_clip_binder", "semantic_film_clip_binder", "film_director", "film_rights_guard",
+    "film_qc_report", "film_preview_review_loop",
 ]

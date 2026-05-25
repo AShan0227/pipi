@@ -28,6 +28,7 @@ from agents.material_scout import (
     _warm_screenshot_asset,
 )
 from core.material_readiness import evaluate_material_gate
+from core.material_source_router import route_material_assets
 from core.news_filters import is_suspicious_url
 from core.quality_guards import is_real_url
 from core.story_package import build_story_package, save_story_package
@@ -129,8 +130,14 @@ def _merge_assets(state: PipiState, new_assets: list[MaterialAsset]) -> list[Mat
         topic_id = state.selected_topic.topic_id if state.selected_topic else "unknown"
         state.material_pack = MaterialPack(topic_id=topic_id, assets=[])
     existing = _existing_keys(state)
+    router_cfg = (
+        ((state.config or {}).get("material_backfill") or {}).get("source_router")
+        or ((state.config or {}).get("material_scout") or {}).get("source_router")
+        or {}
+    )
+    routed_assets, _ = route_material_assets(_dedupe_assets(new_assets), router_cfg)
     merged: list[MaterialAsset] = []
-    for asset in _dedupe_assets(new_assets):
+    for asset in routed_assets:
         key = (asset.kind, (asset.source_url or "").lower(), (asset.title or "").lower())
         if key in existing:
             continue

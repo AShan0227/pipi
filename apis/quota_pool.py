@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,6 +24,12 @@ class APIQuota:
     failure_count: int = 0
 
 
+def _dreamina_enabled() -> bool:
+    cli_path = os.getenv("DREAMINA_CLI_PATH", "dreamina")
+    forced = os.getenv("PIPI_DEFAULT_VIDEO_GEN", "auto").strip().lower() == "dreamina"
+    return bool(shutil.which(cli_path) and (forced or os.getenv("DREAMINA_ENABLE") == "1"))
+
+
 # 默认池配置（可在 config 中 override）
 DEFAULT_POOL: dict[str, APIQuota] = {
     "happyhorse": APIQuota("happyhorse", daily_limit=0, cost_per_call_yuan=0.5, quality_score=1.00,
@@ -34,7 +41,14 @@ DEFAULT_POOL: dict[str, APIQuota] = {
     "hailuo":     APIQuota("hailuo",     daily_limit=3,  cost_per_call_yuan=0.0, quality_score=0.80,
                             enabled=bool(os.getenv("HAILUO_API_KEY") or os.getenv("MINIMAX_API_KEY"))),
     "seedance":   APIQuota("seedance",   daily_limit=0,  cost_per_call_yuan=0.7, quality_score=0.95,
-                            enabled=bool(os.getenv("SEEDANCE_API_KEY"))),
+                            enabled=bool(os.getenv("SEEDANCE_API_KEY")
+                                         or os.getenv("ARK_API_KEY")
+                                         or os.getenv("VOLCENGINE_ARK_API_KEY")
+                                         or os.getenv("VOLCENGINE_API_KEY"))),
+    "dreamina":   APIQuota("dreamina",   daily_limit=0,
+                            cost_per_call_yuan=float(os.getenv("DREAMINA_COST_PER_CALL_YUAN", "0.7")),
+                            quality_score=0.96,
+                            enabled=_dreamina_enabled()),
     "ltx_local":  APIQuota("ltx_local",  daily_limit=0,  cost_per_call_yuan=0.0, quality_score=0.70,
                             enabled=False),  # 需要单独安装 ltx-video CLI
     "cogvideox_local": APIQuota("cogvideox_local", daily_limit=0, cost_per_call_yuan=0.0,
@@ -69,6 +83,13 @@ def pick_best(
 ) -> APIQuota | None:
     """挑一个最优可用的"""
     pool = pool or DEFAULT_POOL
+    forced = os.getenv("PIPI_DEFAULT_VIDEO_GEN", "auto").strip().lower()
+    if forced and forced != "auto":
+        q = pool.get(forced)
+        if q and has_capacity(q) and q.quality_score >= require_quality:
+            return q
+        return None
+
     candidates = [q for q in pool.values() if has_capacity(q) and q.quality_score >= require_quality]
     if not candidates:
         return None

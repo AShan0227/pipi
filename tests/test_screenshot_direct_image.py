@@ -54,19 +54,10 @@ def test_source_card_text_cleaner_removes_raw_html_links():
     assert "Article URL" not in cleaned
 
 
-def test_screenshot_fallback_uses_no_text_visual_instead_of_source_card(tmp_path, monkeypatch):
+def test_screenshot_fallback_uses_blank_instead_of_source_card(tmp_path, monkeypatch):
     out_path = tmp_path / "shot.mp4"
 
-    def fake_image_motion_render(shot, out_path_arg, state):
-        assert "no readable text" in shot.visual_prompt
-        out_path.write_bytes(b"mp4")
-        shot.asset_status = "ready_fallback_image_motion"
-        return str(out_path)
-
     monkeypatch.setattr(screenshot, "_capture_screenshot", lambda *args, **kwargs: False)
-    from expression.visual import image_motion
-
-    monkeypatch.setattr(image_motion, "render", fake_image_motion_render)
 
     state = PipiState(
         config={"cache_dir": str(tmp_path / "cache")},
@@ -81,8 +72,9 @@ def test_screenshot_fallback_uses_no_text_visual_instead_of_source_card(tmp_path
     )
 
     assert screenshot.render(shot, str(out_path), state) == str(out_path)
-    assert shot.asset_status == "ready_fallback_image_motion"
-    assert "source title" not in shot.visual_prompt
+    assert shot.asset_status == "ready_no_material_blank"
+    assert shot.caption_overlay == ""
+    assert out_path.exists()
 
 
 def test_screenshot_layout_visible_box_matches_pipi_crop_window():

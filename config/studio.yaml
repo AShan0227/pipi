@@ -30,9 +30,9 @@ output:
     preset: frontier
     main_x: 46
     main_y: 142
-    main_height: 1060
-    title_height: 430
-    subtitle_y_ratio: 0.693
+    main_height: 1010
+    title_height: 500
+    subtitle_y_ratio: 0.665
     background: "#08090D"
     accent: "#7FE8D4"
     title_accent_1: "#6EE7D8"
@@ -51,41 +51,42 @@ output:
     accent_color: "0x6EE7D8"
     warm_color: "0xFFD60A"
   motion_effects:
-    enabled: true                 # 本地 FFmpeg 动效：截图 punch-in/扫描/高亮，视频慢推拉/轻标注
-    style: knowledge_party        # 知识类短视频风格：证据高亮 + punch-in + reveal + 轻切点
-    punch_in: true
-    screenshot_punch_scale: 1.052
-    video_punch_scale: 1.032
-    tilt_scroll: true             # 截图/网页素材用轻微倾斜滚动，像知识类混剪里的证据镜头
-    video_drift: true             # 视频素材用慢推拉/轻平移，避免静态贴图感
-    screenshot_tilt_degrees: 0.45
-    video_tilt_degrees: 0.20
-    evidence_highlight: true      # 截图证据区角标高亮
-    scan_reveal: true             # 页面/截图扫描 reveal
-    callout_arrows: true          # 真实视频 freeze/callout 轻标注
-    split_compare: true           # 对比类镜头添加中线/双侧强调
-    source_fade: true             # 来源镜头进出轻 fade，方便接 takeaway
-    boundary_pulse: true
+    enabled: false                # 默认关闭旧式角标/扫描线/短标签，避免低质 HUD 感；高级动效走 motion_renderer
+    style: clean_overlay
+    punch_in: false
+    screenshot_punch_scale: 1.0
+    video_punch_scale: 1.0
+    tilt_scroll: false            # 禁止底层素材倾斜滚动；滚动/放大应由上层动效模板表达
+    video_drift: false            # 禁止视频慢推拉/漂移，避免看起来像抖动
+    screenshot_tilt_degrees: 0.0
+    video_tilt_degrees: 0.0
+    evidence_highlight: false
+    scan_reveal: false
+    callout_arrows: false
+    split_compare: false
+    source_fade: false            # 不对原素材本身做淡入淡出
+    boundary_pulse: false
     boundary_flash_seconds: 0.14
     min_duration_seconds: 0.8
     accent_color: "0x6EE7D8"
     warm_color: "0xFFD60A"
   motion_renderer:
     enabled: true                 # MotionSpec 本地 Node renderer；真实素材先生成，再加可控动效层
-    command: node                 # 命令存在且 enabled=true 时才尝试；失败自动回退本地 html_anim/image_motion
+    command: node                 # 命令存在且 enabled=true 时才尝试；失败自动回退原素材/黑场，不再生成文字卡
     entry: ./style/motion_renderer/render.mjs # 预留目录：自行放 render.mjs + package.json
-    provider: auto                # auto | native | remotion | revideo | motion_canvas；缺依赖时回退 native
+    provider: remotion            # remotion | native | auto | revideo | motion_canvas；失败时由 Python 层回退 native
     apply_to_existing_material: true
+    existing_material_layer_mode: overlay # 原素材稳定铺底，Remotion/native 只作为上层动效图层叠加
     fallback_to_original: true
     timeout_seconds: 180
   timeline_transitions:
     enabled: true                 # timeline 层消费 transition_in/out，先用不改时长的安全 fade handles
     mode: fade_handles            # fade_handles | hard_cut；不做重叠 xfade，避免音画错位
     duration_seconds: 0.12
-    apply_to_engines: [broll, clip_search, screenshot, screen_capture, code_video]
+    apply_to_engines: [broll, clip_search, screenshot, screen_capture]
   subtitles:
     word_timestamps: true          # 用 faster-whisper 词级时间戳贴合真实口播停顿
-    alignment_backend: faster_whisper # faster_whisper | stable_ts | whisperx | auto；精修时可改 stable_ts/whisperx
+    alignment_backend: faster_whisper # faster_whisper | stable_ts | whisperx | funasr | auto；精修时可改 stable_ts/whisperx/funasr
     alignment_fallback_backend: faster_whisper
     whisper_model: small           # tiny 对中文夹英文品牌名容易漂；small 默认用于正式出片
     whisper_language: auto_mixed   # zh/en 段落强制对应语言；mixed 段落允许 ASR 自动识别
@@ -106,6 +107,25 @@ output:
     whisperx:
       align: true                  # WhisperX 精修模式：强制对齐词级时间轴
       batch_size: 4                # CPU 默认小 batch，避免正式出片爆内存
+    funasr:
+      model: paraformer-zh         # FunASR 中文精修模式：中文 ASR/标点/时间轴后端，需安装 subtitle-cn extra
+      vad_model: fsmn-vad
+      punc_model: ct-punc
+      disable_update: true
+
+# 三层对齐：segment 做骨架，action unit 做素材/镜头绑定，word 只给字幕和轻动效
+alignment:
+  tts_phrase_pacing:
+    enabled: true                 # 配音停顿和字幕/action-unit 共用同一套短句切分，只加轻标点，不改内容
+    max_chars: 18
+    min_text_chars: 14
+  action_units:
+    enabled: true
+    max_units_per_segment: 4
+    max_chars: 20
+    pause_ms: 300
+    min_event_ms: 680
+    max_event_ms: 3400
 
 # 默认表达模式
 expression:
@@ -186,6 +206,12 @@ visual_generation:
     enabled: false                 # 暂停旧 animation/html_anim/motion_spec 合成动画，真实素材优先
     disabled_engines: [animation, html_anim, motion_spec]
     disabled_action: blank         # 被禁用的动画镜头用黑场承接口播，不再回落成文字卡/AI 生图
+  vibe_motion:
+    enabled: false                 # 暂停独立图文卡动画；Remotion/Revideo/Motion Canvas 后续只做真实素材上层 overlay
+    provider: remotion
+    max_screen_text_chars: 8
+    accent: "#E83B46"
+    fallback_to_blank: true
   comfyui:
     enabled: false                 # 本地 ComfyUI 概念图补充；真实截图/视频仍优先
     base_url: http://127.0.0.1:8188
@@ -198,6 +224,35 @@ visual_generation:
     width: 1024
     height: 1024
     negative_prompt: "readable text, watermark, logo, fake screenshot, fake news page"
+  seedance_prompt:
+    enabled: true                  # 生产默认开启：把导演意图扩写成 Seedance 稳定镜头计划
+    mode: stable_v2                # 蒸馏 Wan/Hunyuan/LTX/VPO/RAPO 思路的确定性规则模板
+    style: "realistic premium editorial documentary, modern AI podcast studio, vertical short video"
+    default_duration_seconds: 5
+    max_chars: 950
+    preserve_detailed_prompt: true # 导演已写完整镜头语言时只补约束，不重写主体
+    detailed_prompt_word_threshold: 60
+    include_narration: fallback    # always/fallback/never；有 visual_hint 时默认不塞整段口播，减少画面乱生成文字
+    rendered_text: forbid          # 字幕由 Pipi 后期烧录，Seedance 画面里禁止生成可读文字
+    allow_brand_logos: false
+    positive_controls:
+      - single continuous shot
+      - stable subject identity
+      - physically plausible motion
+      - no scene cuts
+      - leave clean lower-third space for later subtitles
+    negative_constraints:
+      - no readable text
+      - no subtitles
+      - no captions
+      - no logos
+      - no watermark
+      - no fake news screenshot
+      - no fake UI
+      - no talking mouth
+      - no extra foreground people
+      - no distorted hands
+      - no impossible physics
   open_design:
     enabled: false                 # 打开后导出 VisualSpec manifest 给 open-design/HyperFrames
     repo_path: ./external/open-design
@@ -206,7 +261,7 @@ visual_generation:
 
 # Pipeline 行为
 pipeline:
-  profile: production             # production 稳定默认；refine 打开 OpenCLIP/Chroma；experimental 才尝试高级模板
+  profile: production_core        # 正式出片短链路；refine 打开 OpenCLIP/Chroma；experimental 才尝试高级模板/发布
   human_in_loop: false            # 默认自治；交互模式由 CLI 参数开
   no_fallback_mode: false         # 正式排错时打开：LLM/配音/视觉失败直接暴露，不悄悄保底出片
   checkpoints:                    # 自治模式下也可选择卡点
@@ -221,15 +276,19 @@ pipeline:
 writing:
   material_backed_script: true
   rewrite_unbacked_segments: true
-  material_max_reuse_per_unit: 2
+  material_max_reuse_per_unit: 5
+  allow_animation_data_units: false # 写稿不再把数据动画当真实素材依据；动画只能补充表达，不能撑事实素材
   fallback_screenwriter: podcastfy   # LLM 超时时先用 Podcastfy 式资料转口播稿，再退回纯规则稿
 
 # director 前素材硬门槛：video_query 只是查询线索，不算 ready 视频素材
 material_gate:
   enabled: true
-  min_ready_assets: 2             # ready web_screenshot/open_video/semantic_clip + animation_data
-  min_ready_sources: 1
-  min_ready_videos: 1
+  min_ready_assets: 12            # 只统计可直接上屏的真实截图/视频，不再用 animation_data 撑门槛
+  min_ready_sources: 4
+  min_ready_videos: 8
+  min_ready_screenshots: 3
+  min_unique_video_parents: 8
+  min_semantic_clips: 8
   backfill_on_fail: true          # 不够时 material_backfill 先主动二次补抓
   block_on_fail: false            # no_fallback_mode 会临时打开，正式测试时直接暴露问题
 
@@ -271,7 +330,9 @@ selection:
   min_freshness_hours: 24        # 多新算新
   duplication_window_days: 7     # 多久内不重复
   date_window_days: 0            # 用户指定日期时，默认只保留当天
+  date_relax_window_days: 2      # 严格当天没有真实源时，最多放宽到前后 2 天但仍保留真实 URL
   keep_undated_items: true       # 无发布时间的内容保留但降权
+  allow_source_fallback: false   # 正式生产禁止 about:pipi 假源；抓不到源就暴露问题
   weights:                       # 各维度评分权重
     novelty: 0.30
     impact: 0.25
@@ -309,6 +370,14 @@ material_scout:
   max_open_video_mb: 80
   stock_video_search: true        # 若 Pexels/Pixabay key 存在，提前搜 B-roll 候选
   max_stock_videos: 3
+  download_stock_videos: true
+  max_stock_video_downloads: 2
+  max_stock_video_mb: 80
+  youtube_data_api:
+    enabled: true                 # 若 YOUTUBE_API_KEY 存在，先筛 CC/可嵌入/HD/短视频，再交给 yt-dlp 下载
+    max_queries: 3
+    max_results: 3
+    timeout_seconds: 20
   max_video_queries: 7            # 给 clip_search/yt-dlp 准备公开视频查询
   precheck_video_queries: true    # 只查候选，不下载
   video_query_timeout_seconds: 20
@@ -323,15 +392,22 @@ material_scout:
     headless: true
     timeout_seconds: 35
     wait_seconds: 4
+  platform_reference_inputs: true  # B站/抖音只作为参考/用户授权入口，不默认作为发布素材
+  max_platform_reference_assets: 6
+  authorized_platform_urls: []     # [{url, title, user_authorized: true, purpose}]
+  source_router:
+    min_script_quality: 0.35
+    min_director_quality: 0.45
 
-# 资产合规侦察：默认 shadow，只写品牌/图标候选和授权 manifest，不注入不确定 logo
+# 资产合规侦察：只注入可发布的 reference_label；真实 logo/icon 需要在 manual_assets 里显式批准
 asset_scout:
   enabled: true
-  shadow_mode: true
+  shadow_mode: false
   write_report: true
   max_entities: 8
   providers: [reference_label, official, simple_icons]
   append_safe_reference_assets: true
+  manual_assets: []               # [{name, path, kind: logo|icon, license_status: manual_approved, usage_scope: [preview, publish]}]
 
 # 素材索引：借鉴 SentrySearch，把本地视频切成可检索片段
 material_indexer:
@@ -373,7 +449,7 @@ material_curator:
   max_assignments: 18
   max_per_segment: 2
   min_score: 0.05
-  max_reuse_per_video: 8
+  max_reuse_per_video: 1
   max_reuse_per_clip: 1
   max_reuse_per_visual_signature: 2
   max_reuse_per_source_scene: 1     # PySceneDetect 切出的同一原始场景不要反复给多段字幕使用
@@ -388,26 +464,49 @@ quality_repair:
   enabled: true
   max_single_shot_seconds: 6.5
   max_source_shot_seconds: 3.5
+  missing_visual_fill:
+    enabled: true                 # 正式片不把缺素材留成黑场；先补真实素材，再用 Seedance/本地高级动画补画面
+    ai_gen_enabled: true          # 缺证据/观点画面时转 ai_gen，由 Seedance/quota_pool 补概念桥接
+    advanced_animation_enabled: false # 禁止旧图文卡兜底；高级动画只作为真实素材 overlay 或单独素材资产进入
+    max_ai_gen_shots: 4
+    prefer_ai_for_evidence: true
+
+# 前沿部式视频质量门：真实素材做底，上层 MotionSpec/品牌资产做动画包装，事实段必须有来源
+quality_gates:
+  frontier_editorial:
+    enabled: true
+    min_real_material_ratio: 0.65
+    min_motion_spec_ratio: 0.70
+    min_brand_asset_path_ratio: 0.60
+    require_claim_lineage: true
 
 # 导演素材使用：默认相关性优先；需要压测“全部素材都塞进片子”时再改 unrestricted
 director:
   blank_unsupported_animation: true # 非结构化 network/flow/概念动画不再乱画，宁可黑场承接口播
   material_usage:
     mode: balanced
-    target_video_ratio: 0.5       # 成片里尽量让真实视频占一半左右，截图保留为证据而非主画面
+    target_video_ratio: 0.62      # 成片里尽量让真实视频成为主线，截图保留为证据而非主画面
     min_screenshot_shots: 5       # 仍保留必要来源截图，避免视频素材把证据链挤没
-    max_parent_reuse: 3           # 同一原视频最多承担少量不同 scene，避免后半段像单素材循环
-    max_screenshot_reuse_per_url: 2 # 同一网页截图最多进主线两次，避免 YouTube/source card 刷屏
+    max_parent_reuse: 1           # 默认不重复使用同一原视频父素材；素材不够时先补抓/换截图，不靠重复凑比例
+    max_screenshot_reuse_per_url: 1 # 同一网页截图默认只进主线一次，避免 source card 刷屏
     max_single_shot_seconds: 4.2  # 单个视觉镜头最长停留；长口播会被拆成真实素材/动效桥接
     max_screenshot_shot_seconds: 3.4 # 来源截图只作证据，不要长时间占满一段
     max_video_query_shots_without_ready_videos: 8 # 无本地 ready 视频时，多给 clip_search 几次真实公开视频机会
   transition_bridges:
     max_per_video: 0              # 暂停空转场卡；真实素材优先，不用三点时间线填画面
+  ai_gen_policy:
+    enabled: true                 # 允许导演明确给少量镜头标 ai_gen；当前 quota_pool 会强制路由到 Seedance
+    provider: seedance
+    max_shots_per_video: 2
+    purposes: [hook, opinion, utility, outro]
+    protected_purposes: [setup, evidence, main_info, reveal, data]
+    replace_engines: [image_motion, html_anim, blank]
+    prompt_suffix: "cinematic AI-generated visual bridge for an AI podcast, realistic editorial style, subtle motion, no readable text, no subtitles, no logos, no watermark"
 
 # 动效提示词规划：把口播、素材、画面类型、节奏点扩写成高级动效 JSON。
 motion_prompt_planner:
   enabled: true
-  apply_to_engines: [broll, clip_search, screenshot, screen_capture, code_video, image_motion, freeze_frame, reaction]
+  apply_to_engines: [broll, clip_search, screenshot, screen_capture]
   max_screen_text_chars: 8        # 只生成关键词/数字/短标签，不复制整句口播
   max_callouts: 2
   llm_enrich: false               # 默认不用大模型；规则/模板/检索优先，后续低置信度再开启 LLM 润色
@@ -417,7 +516,7 @@ motion_prompt_planner:
 # 动效导演：消费 motion_prompt_planner 的高级 JSON，并翻译成可执行 MotionSpec。
 motion_designer:
   enabled: true
-  apply_to_engines: [broll, clip_search, screenshot, screen_capture, code_video, image_motion, freeze_frame, reaction]
+  apply_to_engines: [broll, clip_search, screenshot, screen_capture]
   max_screen_text_chars: 8        # 动效标注只允许短词，不复制整句口播
   subtitle_safe: true             # 真实素材镜头清空 caption_overlay，字幕固定由字幕层处理
   write_report: true              # 每次 run 写 motion_design_specs.json，方便后续 Remotion/Revideo 接入和回放分析
@@ -426,6 +525,7 @@ motion_designer:
 material_backfill:
   enabled: true
   max_requests: 6
+  max_gate_requests: 4
   max_source_urls_per_request: 2
   fetch_articles: true
   prefetch_screenshots: true
@@ -454,6 +554,7 @@ video_gen_pool:
     - kling                       # Kuaishou
     - vidu                        # Vidu
     - hailuo                      # MiniMax
+    - dreamina                    # 即梦 CLI
     - seedance                    # 兜底
   max_calls_per_run: 5
   max_yuan_per_run: 5

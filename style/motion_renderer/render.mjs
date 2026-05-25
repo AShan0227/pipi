@@ -134,26 +134,79 @@ function sourcePath(spec) {
   return raw ? path.resolve(raw) : "";
 }
 
+function existingLocalPath(raw) {
+  const value = String(raw || "").trim();
+  if (!value || /^(https?:|data:|blob:)/i.test(value)) return "";
+  const abs = path.resolve(value.replace(/^file:\/\//i, ""));
+  return fs.existsSync(abs) ? abs : "";
+}
+
+function publicSlug(value, fallback) {
+  const slug = String(value || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/-{2,}/g, "-")
+    .replace(/^[-_.]+|[-_.]+$/g, "");
+  return slug || fallback;
+}
+
+function copyPublicAsset(raw, tempDir, nameHint, {leadingSlash = false, unique = false} = {}) {
+  const abs = existingLocalPath(raw);
+  if (!abs) return null;
+  const ext = path.extname(abs) || ".bin";
+  const suffix = unique ? `-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}` : "";
+  const publicName = `${publicSlug(nameHint, "asset")}${suffix}${ext}`;
+  const publicPath = path.join(tempDir, publicName);
+  fs.copyFileSync(abs, publicPath);
+  return {
+    path: leadingSlash ? `/${publicName}` : publicName,
+    file: publicPath,
+  };
+}
+
+function materializeAssetLayers(next, tempDir, {leadingSlash = false, unique = false} = {}) {
+  const files = [];
+  if (!Array.isArray(next.asset_layers)) return files;
+  next.asset_layers = next.asset_layers.map((layer, index) => {
+    if (!layer || typeof layer !== "object") return layer;
+    const raw = String(layer.path || layer.local_path || "").trim();
+    const copied = copyPublicAsset(raw, tempDir, `pipi-layer-${index}-${layer.id || layer.asset_id || layer.type}`, {leadingSlash, unique});
+    if (!copied) return layer;
+    files.push(copied.file);
+    return {
+      ...layer,
+      path: copied.path,
+      static_file: true,
+    };
+  });
+  return files;
+}
+
 function remotionInputSpec(spec) {
   const next = JSON.parse(JSON.stringify(spec || {}));
   const source = next.source_asset || {};
   const raw = String(source.path || source.local_path || "").trim();
-  if (!raw) {
-    return {spec: next, publicDir: null};
+  let tempDir = null;
+  const files = [];
+  if (raw && existingLocalPath(raw)) {
+    tempDir = fs.mkdtempSync(path.join("/tmp", "pipi-remotion-public-"));
+    const copied = copyPublicAsset(raw, tempDir, "pipi-source");
+    if (copied) {
+      files.push(copied.file);
+      next.source_asset = {
+        ...source,
+        path: copied.path,
+        static_file: true,
+      };
+    }
   }
-  const abs = path.resolve(raw);
-  if (!fs.existsSync(abs)) {
-    return {spec: next, publicDir: null};
+  const hasLayerPaths = Array.isArray(next.asset_layers) && next.asset_layers.some((layer) => existingLocalPath(layer?.path || layer?.local_path));
+  if (hasLayerPaths && !tempDir) {
+    tempDir = fs.mkdtempSync(path.join("/tmp", "pipi-remotion-public-"));
   }
-  const tempDir = fs.mkdtempSync(path.join("/tmp", "pipi-remotion-public-"));
-  const ext = path.extname(abs) || ".mp4";
-  const publicName = `pipi-source${ext}`;
-  fs.copyFileSync(abs, path.join(tempDir, publicName));
-  next.source_asset = {
-    ...source,
-    path: publicName,
-    static_file: true,
-  };
+  if (tempDir) {
+    files.push(...materializeAssetLayers(next, tempDir));
+  }
   return {spec: next, publicDir: tempDir};
 }
 
@@ -161,29 +214,32 @@ function publicInputSpec(spec, prefix, publicRoot = null) {
   const next = JSON.parse(JSON.stringify(spec || {}));
   const source = next.source_asset || {};
   const raw = String(source.path || source.local_path || "").trim();
-  if (!raw) {
-    return {spec: next, publicDir: null, publicFile: null};
-  }
-  const abs = path.resolve(raw);
-  if (!fs.existsSync(abs)) {
-    return {spec: next, publicDir: null, publicFile: null};
+  const hasSource = raw && existingLocalPath(raw);
+  const hasLayerPaths = Array.isArray(next.asset_layers) && next.asset_layers.some((layer) => existingLocalPath(layer?.path || layer?.local_path));
+  if (!hasSource && !hasLayerPaths) {
+    return {spec: next, publicDir: null, publicFile: null, publicFiles: []};
   }
   const tempDir = publicRoot || fs.mkdtempSync(path.join("/tmp", `pipi-${prefix}-public-`));
+  const unique = Boolean(publicRoot);
+  const publicFiles = [];
   fs.mkdirSync(tempDir, {recursive: true});
-  const ext = path.extname(abs) || ".mp4";
-  const publicName = publicRoot
-    ? `pipi-source-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}${ext}`
-    : `pipi-source${ext}`;
-  fs.copyFileSync(abs, path.join(tempDir, publicName));
-  next.source_asset = {
-    ...source,
-    path: `/${publicName}`,
-    static_file: true,
-  };
+  if (hasSource) {
+    const copied = copyPublicAsset(raw, tempDir, "pipi-source", {leadingSlash: true, unique});
+    if (copied) {
+      publicFiles.push(copied.file);
+      next.source_asset = {
+        ...source,
+        path: copied.path,
+        static_file: true,
+      };
+    }
+  }
+  publicFiles.push(...materializeAssetLayers(next, tempDir, {leadingSlash: true, unique}));
   return {
     spec: next,
     publicDir: publicRoot ? null : tempDir,
-    publicFile: publicRoot ? path.join(tempDir, publicName) : null,
+    publicFile: publicRoot ? publicFiles[0] || null : null,
+    publicFiles: publicRoot ? publicFiles : [],
   };
 }
 
@@ -197,6 +253,14 @@ function transitionFadeFilters(spec, duration) {
     filters.push(`fade=t=out:st=${Math.max(0, duration - fade).toFixed(3)}:d=${fade.toFixed(3)}`);
   }
   return filters;
+}
+
+function layerMode(spec, opts) {
+  return String(opts?.["layer-mode"] || spec?.render_mode || spec?.layer_mode || "").trim().toLowerCase();
+}
+
+function isOverlaySourceMode(spec, opts) {
+  return ["overlay", "overlay_source", "source_overlay"].includes(layerMode(spec, opts));
 }
 
 function lookFilters(spec) {
@@ -213,102 +277,46 @@ function lookFilters(spec) {
   return [];
 }
 
+function stableMaterialFilters(width, height, fps) {
+  return [
+    `fps=${fps}`,
+    `scale=${width}:${height}:force_original_aspect_ratio=decrease`,
+    `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=0x000000`,
+    "setsar=1",
+  ];
+}
+
+function overlayFilters(spec, width, height, duration) {
+  return [
+    ...accentFilters(spec, width, height, duration),
+    ...presetImpactFilters(spec, width, height, duration),
+  ];
+}
+
+function stableSourceOverlayFilters(spec, width, height, fps, duration) {
+  return [
+    ...stableMaterialFilters(width, height, fps),
+    ...overlayFilters(spec, width, height, duration),
+    "format=yuv420p",
+  ].join(",");
+}
+
 function accentFilters(spec, width, height, duration) {
-  const accent = "0x6EE7D8";
-  const warm = "0xFFD60A";
-  const focus = spec.focus_rect || {};
-  const x = Math.round(Number(focus.x ?? 0.04) * width);
-  const y = Math.round(Number(focus.y ?? 0.05) * height);
-  const w = Math.round(Number(focus.w ?? 0.92) * width);
-  const h = Math.round(Number(focus.h ?? 0.78) * height);
-  const reveal = Math.min(0.8, Math.max(0.25, duration * 0.22));
-  const safeW = Math.max(80, Math.min(width - x - 8, w));
-  const safeH = Math.max(80, Math.min(height - y - 8, h));
-  const hasCallouts = Array.isArray(spec.callouts) && spec.callouts.length > 0;
-  const component = String(spec.component || "");
-  const filters = [];
-  if (!hasCallouts && !["source_zoom", "callout_overlay"].includes(component)) {
-    return filters;
-  }
-  filters.push(`drawbox=x=${Math.max(0, x)}:y=${Math.max(0, y)}:w=${safeW}:h=${safeH}:color=${accent}@0.10:t=2`);
-  filters.push(`drawbox=x=${Math.max(0, x + 12)}:y=${Math.max(0, y + 14)}:w='${Math.max(120, Math.min(safeW - 24, 360))}*min(t/${reveal.toFixed(3)},1)':h=4:color=${warm}@0.64:t=fill`);
-  if (String(spec.component || "") === "source_zoom") {
-    filters.push(`drawbox=x=${Math.max(0, x + 24)}:y=${Math.max(0, y + safeH - 34)}:w=${Math.max(120, Math.min(safeW - 48, 280))}:h=4:color=${accent}@0.58:t=fill`);
-  }
-  return filters;
+  return [];
 }
 
 function presetImpactFilters(spec, width, height, duration) {
-  const preset = String(spec.preset || "");
-  const component = String(spec.component || "");
-  const accent = "0x6EE7D8";
-  const warm = "0xFFD60A";
-  const flash = Math.min(0.16, Math.max(0.06, duration / 10));
-  const filters = [];
-
-  if (preset === "cold_open_flash" || preset === "brand_cover_collision") {
-    filters.push(`drawbox=x=0:y=0:w=iw:h=ih:color=${accent}@0.22:t=fill:enable='between(t,0,${flash.toFixed(3)})'`);
-    filters.push(`drawbox=x=iw*0.10:y=ih*0.43:w='iw*0.80*min(t/0.220,1)':h=10:color=${warm}@0.88:t=fill:enable='between(t,0.06,${Math.min(duration, 0.70).toFixed(3)})'`);
-    filters.push(`drawbox=x=0:y=0:w=iw:h=8:color=${warm}@0.82:t=fill:enable='between(t,0,${Math.min(duration, 0.28).toFixed(3)})'`);
-    filters.push(`drawbox=x=0:y=ih-9:w=iw:h=9:color=${accent}@0.74:t=fill:enable='between(t,${Math.max(0, duration - 0.22).toFixed(3)},${duration.toFixed(3)})'`);
-    if (preset === "brand_cover_collision") {
-      filters.push(`drawbox=x=iw*0.32:y=ih*0.24:w=iw*0.36:h=iw*0.36:color=0xFFFFFF@0.92:t=fill:enable='between(t,0.08,${duration.toFixed(3)})'`);
-      filters.push(`drawbox=x=iw*0.10:y=ih*0.48:w=iw*0.20:h=iw*0.20:color=0xFFFFFF@0.82:t=fill:enable='between(t,0.18,${duration.toFixed(3)})'`);
-      filters.push(`drawbox=x=iw*0.70:y=ih*0.45:w=iw*0.20:h=iw*0.20:color=0xFFFFFF@0.82:t=fill:enable='between(t,0.24,${duration.toFixed(3)})'`);
-    }
-  }
-
-  if (preset === "number_hit" || preset === "metric_icon_hit") {
-    filters.push(`drawbox=x=0:y=0:w=iw:h=ih:color=${warm}@0.18:t=fill:enable='between(t,0,${flash.toFixed(3)})'`);
-    filters.push(`drawbox=x=iw*0.14:y=ih*0.35:w=iw*0.72:h=6:color=${accent}@0.82:t=fill:enable='between(t,0.10,${Math.min(duration, 1.10).toFixed(3)})'`);
-    filters.push(`drawbox=x=iw*0.18:y=ih*0.60:w=iw*0.64:h=5:color=${warm}@0.70:t=fill:enable='between(t,0.22,${Math.min(duration, 1.30).toFixed(3)})'`);
-  }
-
-  if (preset === "source_scan" || preset === "scan_reveal" || preset === "source_stage_highlight" || component === "source_zoom" || component === "source_stage") {
-    filters.push(`drawbox=x=0:y='ih*(0.16+0.58*min(t/${Math.max(0.5, duration * 0.70).toFixed(3)}\\,1))':w=iw:h=3:color=${accent}@0.55:t=fill`);
-    filters.push(`drawbox=x=iw*0.08:y=ih*0.18:w=iw*0.84:h=ih*0.56:color=${accent}@0.10:t=2`);
-  }
-
-  if (preset === "opinion_whip" || preset === "glitch_turn_cut" || preset === "mascot_bubble_commentary") {
-    filters.push(`drawbox=x=0:y=0:w=iw:h=ih:color=${accent}@0.14:t=fill:enable='between(t,0,${flash.toFixed(3)})'`);
-    filters.push(`drawbox=x='iw*(1-min(t/0.260,1))':y=ih*0.18:w=iw*0.82:h=5:color=${warm}@0.75:t=fill:enable='between(t,0.04,${Math.min(duration, 0.55).toFixed(3)})'`);
-    filters.push(`drawbox=x='-iw*0.15+iw*min(t/0.300,1)':y=ih*0.72:w=iw*0.52:h=5:color=${accent}@0.64:t=fill:enable='between(t,0.08,${Math.min(duration, 0.72).toFixed(3)})'`);
-    filters.push(`drawbox=x=iw*0.12:y=ih*0.17:w=iw*0.34:h=ih*0.075:color=0xFFFFFF@0.86:t=fill:enable='between(t,0.14,${duration.toFixed(3)})'`);
-    filters.push(`drawbox=x=iw*0.54:y=ih*0.22:w=iw*0.34:h=ih*0.075:color=0xFFFFFF@0.86:t=fill:enable='between(t,0.30,${duration.toFixed(3)})'`);
-  }
-
-  if (preset === "takeaway_pulse" || preset === "takeaway_hit" || preset === "takeaway_asset_stack") {
-    filters.push(`drawbox=x=iw*0.08:y=ih*0.38:w=iw*0.84:h=2:color=${accent}@0.62:t=fill:enable='between(t,0.10,${Math.min(duration, 1.30).toFixed(3)})'`);
-    filters.push(`drawbox=x=iw*0.08:y=ih*0.62:w=iw*0.84:h=2:color=${warm}@0.52:t=fill:enable='between(t,0.18,${Math.min(duration, 1.45).toFixed(3)})'`);
-    filters.push(`drawbox=x=0:y=0:w=iw:h=ih:color=${accent}@0.075:t=fill:enable='between(t,0.42,${Math.min(duration, 0.58).toFixed(3)})'`);
-  }
-
-  if (preset === "brand_compare_board") {
-    filters.push(`drawbox=x=iw*0.08:y=ih*0.25:w=iw*0.34:h=iw*0.34:color=0xFFFFFF@0.90:t=fill`);
-    filters.push(`drawbox=x=iw*0.58:y=ih*0.25:w=iw*0.34:h=iw*0.34:color=0xFFFFFF@0.90:t=fill`);
-    filters.push(`drawbox=x=iw*0.47:y=ih*0.36:w=iw*0.06:h=ih*0.18:color=${warm}@0.88:t=fill`);
-    filters.push(`drawbox=x=iw*0.14:y=ih*0.64:w=iw*0.72:h=ih*0.075:color=0xFFFFFF@0.86:t=fill:enable='gte(t,0.32)'`);
-  }
-
-  return filters;
+  return [];
 }
 
 function coverScaleCropFilters(spec, width, height, fps, duration) {
-  const camera = String(spec.camera_motion || "none");
-  const needsRoom = !["none", ""].includes(camera);
-  const scaleW = needsRoom ? Math.round(width * 1.06) : width;
-  const scaleH = needsRoom ? Math.round(height * 1.06) : height;
+  // Keep captured/source media stable. Motion polish belongs to the overlay
+  // layer; moving the underlying evidence creates visible jitter and makes
+  // screenshots harder to inspect.
+  const scaleW = width;
+  const scaleH = height;
   let x = `(in_w-${width})/2`;
   let y = `(in_h-${height})/2`;
-  const progress = `min(t/${duration.toFixed(3)},1)`;
-  if (camera === "drift_left") {
-    x = `(in_w-${width})*(0.58-0.16*${progress})`;
-  } else if (camera === "drift_right") {
-    x = `(in_w-${width})*(0.42+0.16*${progress})`;
-  } else if (camera === "handheld_soft") {
-    x = `(in_w-${width})/2+sin(t*1.7)*4`;
-    y = `(in_h-${height})/2+cos(t*1.3)*3`;
-  }
   return [
     `fps=${fps}`,
     `scale=${scaleW}:${scaleH}:force_original_aspect_ratio=increase`,
@@ -335,11 +343,8 @@ function simpleVideoFilters(spec, width, height, fps, duration) {
 function complexContainFilters(spec, width, height, fps, duration) {
   const fgW = Math.max(160, Math.round(width * 0.94));
   const fgH = Math.max(160, Math.round(height * 0.84));
-  const fitMode = String(spec.fit_mode || "contain_blur");
-  const bgBlur = fitMode === "contain" ? 0 : 28;
   const bgFilters = [
     ...coverScaleCropFilters({...spec, camera_motion: "none"}, width, height, fps, duration),
-    ...(bgBlur ? [`gblur=sigma=${bgBlur}`] : []),
     "eq=saturation=0.78:contrast=0.9:brightness=-0.055",
     "format=yuv420p",
   ].join(",");
@@ -370,7 +375,10 @@ function runNative(spec, opts) {
   const source = sourcePath(spec);
   fs.mkdirSync(path.dirname(out), {recursive: true});
 
-  const simpleFilters = simpleVideoFilters(spec, width, height, fps, duration);
+  const overlayMode = isOverlaySourceMode(spec, opts);
+  const simpleFilters = overlayMode
+    ? stableSourceOverlayFilters(spec, width, height, fps, duration)
+    : simpleVideoFilters(spec, width, height, fps, duration);
   const complexFilters = simpleFilters ? "" : complexContainFilters(spec, width, height, fps, duration);
 
   let cmd;
@@ -395,13 +403,7 @@ function runNative(spec, opts) {
       "-f", "lavfi",
       "-i", `color=c=0x000000:s=${width}x${height}:r=${fps}:d=${duration.toFixed(3)}`,
       "-t", duration.toFixed(3),
-      "-vf", [
-        `fps=${fps}`,
-        ...accentFilters(spec, width, height, duration),
-        ...presetImpactFilters(spec, width, height, duration),
-        ...transitionFadeFilters(spec, duration),
-        "format=yuv420p",
-      ].join(","),
+      "-vf", [`fps=${fps}`, "format=yuv420p"].join(","),
       "-c:v", "libx264",
       "-preset", "fast",
       "-pix_fmt", "yuv420p",
@@ -432,6 +434,10 @@ async function runRemotion(spec, opts) {
   const entryPoint = path.join(rendererDir(), "remotion", "PipiMotionRoot.jsx");
   const input = remotionInputSpec(spec);
   const renderSpec = input.spec;
+  if (isOverlaySourceMode(spec, opts)) {
+    renderSpec.render_mode = "overlay_source";
+    renderSpec.camera_motion = "none";
+  }
   const serveUrl = await bundle({entryPoint, publicDir: input.publicDir});
   const composition = await selectComposition({
     serveUrl,
@@ -528,8 +534,9 @@ async function runRevideo(spec, opts) {
     if (input.publicDir) {
       fs.rmSync(input.publicDir, {recursive: true, force: true});
     }
-    if (input.publicFile) {
-      fs.rmSync(input.publicFile, {force: true});
+    const cleanupFiles = new Set([...(Array.isArray(input.publicFiles) ? input.publicFiles : []), input.publicFile].filter(Boolean));
+    for (const file of cleanupFiles) {
+      fs.rmSync(file, {force: true});
     }
   }
   if (!fs.existsSync(out)) {

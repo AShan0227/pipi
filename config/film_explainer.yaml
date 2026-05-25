@@ -1,0 +1,179 @@
+film_explainer:
+  enabled: true
+  input_video: ""
+  subtitle_path: ""
+  title: ""
+  topic: ""
+  style: "剧情解说"
+  spoiler: "full"
+  rights_policy: "personal_review"
+
+  scene_detect_enabled: true
+  scene_detect_threshold: 27.0
+  scene_min_len_frames: 15
+  fallback_scene_seconds: 12.0
+  max_index_scenes: 220
+
+  max_beats: 10
+  beat_seconds: 16.0
+  beat_max_subtitle_chars: 110
+  max_script_segments: 10
+  max_segment_chars: 46
+
+  preferred_clip_seconds: 5.0
+  max_single_clip_seconds: 8.0
+  max_visual_teaser_seconds: 42.0
+  max_total_source_seconds: 90.0
+  max_total_source_ratio: 0.25
+  fail_on_rights_error: true
+
+  resolution: "source"
+  source_resolution_max_long_edge: 1920
+  fps: 24
+  source_audio_db_below_voice: 15.0
+  source_audio_policy: "ambience_under"
+  semantic_scene_reuse_limit: 1
+  semantic_binding_min_score: 0.22
+  max_continuous_source_seconds: 42.0
+  max_same_scene_reuse_warn: 3
+
+  auto_clip_selector:
+    enabled: true
+    action_unit_matching: true
+    max_shots_per_segment: 3
+    min_clip_seconds: 1.4
+    rhythm_margin_seconds: 0.35
+    overlap_tolerance_seconds: 0.45
+    max_window_overlap_ratio: 0.35
+    avoid_adjacent_same_scene: true
+    max_reuse_per_source_scene: 1
+    max_reuse_per_visual_signature: 2
+    min_match_score: 0.22
+    report_top_k: 5
+    fallback_allow_relaxed_dedupe: true
+    channel_min_score: 0.035
+    min_channel_hits: 2
+    enforce_required_channels: false
+    max_seconds_without_visual_change: 24.0
+    max_consecutive_same_scene_seconds: 9.0
+    channel_weights:
+      subtitle: 0.22
+      semantic: 0.18
+      action: 0.16
+      emotion: 0.08
+      character: 0.08
+      visual: 0.20
+      quality: 0.05
+      motion: 0.03
+
+  teaser_hook:
+    enabled: true
+    selection_mode: "auto"  # auto/dialogue/visual
+    min_seconds: 4.2
+    max_seconds: 10.5
+    pre_roll_seconds: 0.35
+    post_roll_seconds: 1.65
+    source_tail_seconds: 1.65
+    cluster_gap_seconds: 1.35
+    top_k: 8
+    allow_spoiler_teaser: true
+    allow_gore_teaser: false
+    prefer_original_dialogue: true
+    show_source_caption: false
+    preserve_source_subtitles: true
+    hide_burned_source_subtitles: true
+    hide_burned_bridge_subtitles: true
+    source_caption_position: "lower_black_bar"
+    bridge_caption_position: "lower_black_bar"
+    source_audio_db_below_voice: 0.0
+    return_text: "故事要从纽约华尔街的一顿晚餐说起。"
+    hook_integrity:
+      enabled: true
+      speech_completion_gap_seconds: 1.35
+      completion_post_roll_seconds: 0.35
+      max_dialogue_teaser_seconds: 14.0
+      reject_mid_speech_cut: true
+    max_dialogue_teaser_seconds: 14.0
+
+  visual_hook_analyzer:
+    enabled: true
+    top_k: 8
+    min_seconds: 3.5
+    max_seconds: 9.0
+    anchor_pre_roll_seconds: 2.0
+    anchor_post_roll_seconds: 1.2
+    complete_visual_violence_setup_seconds: 42.0
+    visual_violence_setup_pre_roll_seconds: 0.8
+    visual_violence_setup_post_roll_seconds: 0.8
+    visual_violence_setup_gap_seconds: 2.4
+    visual_violence_setup_min_follow_seconds: 8.0
+    visual_violence_end_terms: ["stop it", "help", "scream", "住手", "救命", "尖叫"]
+    frame_samples: 4
+    min_score: 0.42
+    subtitle_anchor_enabled: true
+    scene_vector_enabled: true
+    full_scan_enabled: false
+    allow_gore_teaser: false
+
+  asr:
+    enabled: false
+    backend: "faster_whisper"
+    model_size: "small"
+    language: "zh"
+
+  scene_vector_index:
+    max_scenes: 120
+    frame_samples_per_scene: 3
+    clip_embedding_enabled: false
+    clip_embedding_backend: "subprocess"
+    clip_model_name: "ViT-B-32"
+    clip_pretrained: "laion2b_s34b_b79k"
+    clip_device: "cpu"
+
+  llm_screenwriter:
+    enabled: false
+    tier: "fast"
+    max_tokens: 1800
+    temperature: 0.35
+
+output:
+  default_aspect: landscape
+  default_length_seconds: 60
+  default_bitrate: "6M"
+  audio:
+    dynamic_ducking: true
+    duck_threshold: 0.045
+    duck_ratio: 8.0
+    duck_attack_ms: 25
+    duck_release_ms: 420
+    source_audio_db_below_voice: 15.0
+    bgm_db_below_voice: 14.0
+  subtitles:
+    position: "lower_black_bar"
+    bottom_bar_y_ratio: 0.90
+    font_size: 42
+    max_chars: 14
+    pause_ms: 320
+    min_event_ms: 560
+    max_event_ms: 2200
+    prefer_script_text: true
+    mask_source_subtitles: true
+    source_subtitle_mask:
+      enabled: true
+      y: 0.82
+      height: 0.18
+      color: "black"
+      alpha: 0.92
+  montage:
+    enabled: true
+
+expression:
+  default_mode: single
+  voices:
+    force_single_voice: true
+  tts:
+    local_fallback:
+      enabled: true
+      command: say
+      voice: Tingting
+      rate_wpm: 190

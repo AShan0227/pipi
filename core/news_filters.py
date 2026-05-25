@@ -150,6 +150,10 @@ def parse_target_date(text: str | None, *, today: date | None = None) -> date | 
     today = today or datetime.now().date()
     raw = text.strip()
 
+    m = re.search(r"(?<!\d)(20\d{2})(\d{2})(\d{2})(?!\d)", raw)
+    if m:
+        return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+
     m = re.search(r"\b(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})\s*(?:日|号)?", raw)
     if m:
         return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
@@ -369,6 +373,7 @@ def filter_and_rank_source_items(
     stats = {
         "input": len(items),
         "target_date": target.isoformat() if target else None,
+        "window_days": window_days,
         "dropped_suspicious_url": 0,
         "dropped_non_ai": 0,
         "dropped_outside_date": 0,

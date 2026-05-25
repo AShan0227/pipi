@@ -1,6 +1,7 @@
 {
   "generated_at": "2026-05-21",
   "source_path": "docs/research/pipi-inspiration-ledger-2026-05-12.jsonl",
+  "product_manual_path": "data/product_knowledge/pipi_product_manual.md",
   "action_count": 53,
   "experiment_count": 38,
   "priority_counts": {

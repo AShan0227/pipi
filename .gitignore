@@ -16,6 +16,7 @@ dist/
 # Virtual envs
 venv/
 .venv/
+.venv-edge/
 env/
 .env
 *.env
@@ -64,8 +65,22 @@ evals/runs/
 node_modules/
 .next/
 out/
+.remotion/
+.vite/
 expression/visual/remotion/out/
 external/
+
+# Local/generated experiment artifacts
+data/tmp/
+data/tmp_motion_probe/
+data/film_explainer/
+data/material_memory/
+data/poetry_montage/
+data/weekly_status/
+data/batches/*.json
+data/batches/*.jpg
+data/batches/*_frames/
+benchmarks/*/results/
 
 # Secrets
 secrets.env

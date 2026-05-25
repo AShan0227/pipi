@@ -7,10 +7,9 @@ from __future__ import annotations
 
 import os
 
-import feedparser
-
 from core.state import SourceItem
 from sources.base import Source
+from sources.feed_utils import parse_feed_url
 
 
 class WeChatSource(Source):
@@ -22,9 +21,10 @@ class WeChatSource(Source):
         rsshub = os.getenv("RSSHUB_BASE", "https://rsshub.app")
         accounts = self.config.get("accounts", [])
         items: list[SourceItem] = []
+        timeout = float(self.config.get("timeout_seconds", 12))
         for biz in accounts:
             try:
-                feed = feedparser.parse(f"{rsshub}/wechat/mp/profile/{biz}")
+                feed = parse_feed_url(f"{rsshub}/wechat/mp/profile/{biz}", timeout_seconds=timeout)
                 for e in feed.entries[:5]:
                     items.append(SourceItem(
                         source=self.name,

@@ -26,6 +26,7 @@ def _state(tmp_path: Path, *, shadow: bool = True) -> PipiState:
         run_id="run_asset_scout_test",
         config={
             "data_dir": str(tmp_path / "data"),
+            "cache_dir": str(tmp_path / "cache"),
             "asset_scout": {
                 "enabled": True,
                 "shadow_mode": shadow,
@@ -76,3 +77,5 @@ def test_asset_scout_active_mode_only_appends_safe_reference_labels(tmp_path: Pa
     assert {asset.kind for asset in state.material_pack.assets} == {"brand_label"}
     assert all(asset.metadata["copyright_strategy"] == "reference_label_only" for asset in state.material_pack.assets)
     assert all(asset.status == "ready" for asset in state.material_pack.assets)
+    assert all(asset.local_path and Path(asset.local_path).exists() for asset in state.material_pack.assets)
+    assert all(asset.mime_type == "image/svg+xml" for asset in state.material_pack.assets)

@@ -25,7 +25,7 @@ _URL_RE = re.compile(r"https?://[^\s'\"<>]+")
 _VALID_ENGINES = {
     "code_video", "ai_gen", "comfy_image", "broll", "clip_search",
     "screen_capture", "reaction", "freeze_frame", "image_motion", "html_anim",
-    "screenshot", "animation", "blank",
+    "screenshot", "animation", "vibe_motion", "blank",
 }
 
 
@@ -226,7 +226,7 @@ def _ready_screenshot_assets(material_pack: MaterialPack | None) -> list[Materia
     for asset in material_pack.assets:
         if asset.kind == "web_screenshot" and asset.status == "ready" and _asset_file_exists(asset):
             out.append(asset)
-        elif asset.kind == "open_image" and asset.status in {"ready", "candidate"} and _asset_url(asset):
+        elif asset.kind == "open_image" and asset.status == "ready" and _asset_file_exists(asset):
             out.append(asset)
     return out
 
@@ -495,6 +495,18 @@ def _screenshot_prompt_from_asset(asset: MaterialAsset) -> str:
             },
             ensure_ascii=False,
         )
+    if asset.kind == "open_image" and asset.local_path:
+        return json.dumps(
+            {
+                "kind": "open_image",
+                "url": asset.source_url,
+                "local_path": asset.local_path,
+                "purpose": asset.purpose or asset.title or "开放图片素材",
+                "title": asset.title,
+                "provider": asset.provider,
+            },
+            ensure_ascii=False,
+        )
     return f"{asset.source_url} {asset.purpose or asset.title or '原始来源'}".strip()
 
 
@@ -519,7 +531,7 @@ def _open_video_prompt_from_asset(asset: MaterialAsset, *, start_seconds: float 
             "attribution": asset.attribution,
             "start_seconds": start,
             "end_seconds": end,
-            "clip_key": _video_clip_key(asset),
+            "clip_key": _video_prompt_clip_key(asset),
             "parent_key": _video_parent_key(asset),
             "source_scene_key": metadata.get("source_scene_key"),
             "source_scene_index": metadata.get("source_scene_index"),
@@ -534,6 +546,9 @@ def _open_video_prompt_from_asset(asset: MaterialAsset, *, start_seconds: float 
             "action_unit_id": metadata.get("action_unit_id") or ((action_unit or {}).get("unit_id")),
             "action_unit": action_unit,
             "action_units": action_units[:2],
+            "script_action_unit_id": metadata.get("script_action_unit_id"),
+            "script_action_unit_purpose": metadata.get("script_action_unit_purpose"),
+            "script_action_unit_text": metadata.get("script_action_unit_text"),
             "complete_action": metadata.get("complete_action", (action_unit or {}).get("complete_action")),
             "keep_whole_action": metadata.get("keep_whole_action", (action_unit or {}).get("keep_whole_action")),
             "action_unit_boundary_source": metadata.get("action_unit_boundary_source") or (action_unit or {}).get("boundary_source"),
@@ -554,13 +569,15 @@ def _compact_video_prompt_from_asset(asset: MaterialAsset) -> str:
             "segment_id": metadata.get("segment_id"),
             "start_seconds": metadata.get("start_seconds"),
             "end_seconds": metadata.get("end_seconds"),
-            "clip_key": _video_clip_key(asset),
+            "clip_key": _video_prompt_clip_key(asset),
             "parent_key": _video_parent_key(asset),
             "source_scene_key": metadata.get("source_scene_key"),
             "source_scene_index": metadata.get("source_scene_index"),
             "scene_detector": metadata.get("scene_detector"),
             "match_score": metadata.get("match_score"),
             "action_unit_id": metadata.get("action_unit_id") or ((preferred_action_unit(metadata) or {}).get("unit_id")),
+            "script_action_unit_id": metadata.get("script_action_unit_id"),
+            "script_action_unit_purpose": metadata.get("script_action_unit_purpose"),
             "complete_action": metadata.get("complete_action"),
             "action_unit_boundary_source": metadata.get("action_unit_boundary_source"),
         }
@@ -592,21 +609,34 @@ def _compact_video_query_prompt_from_asset(asset: MaterialAsset) -> str:
 
 def _video_clip_key(asset: MaterialAsset) -> str:
     metadata = asset.metadata or {}
-    return str(
-        metadata.get("clip_key")
-        or f"{asset.source_url or asset.local_path}:{metadata.get('start_seconds')}:{metadata.get('end_seconds')}"
-        or asset.asset_id
-    )
+    source = asset.source_url or asset.local_path
+    start = metadata.get("start_seconds")
+    end = metadata.get("end_seconds")
+    if source and start not in (None, "") and end not in (None, ""):
+        try:
+            return f"{source}:{float(start):.2f}:{float(end):.2f}"
+        except Exception:
+            return f"{source}:{start}:{end}"
+    return str(metadata.get("clip_key") or asset.asset_id)
+
+
+def _video_prompt_clip_key(asset: MaterialAsset) -> str:
+    metadata = asset.metadata or {}
+    return str(metadata.get("clip_key") or _video_clip_key(asset))
 
 
 def _video_parent_key(asset: MaterialAsset) -> str:
     metadata = asset.metadata or {}
-    return str(metadata.get("parent_asset_id") or asset.source_url or asset.local_path or asset.asset_id)
+    return str(asset.source_url or asset.local_path or metadata.get("parent_key") or metadata.get("parent_asset_id") or asset.asset_id)
 
 
 def _video_scene_key(asset: MaterialAsset) -> str:
     metadata = asset.metadata or {}
-    return str(metadata.get("source_scene_key") or metadata.get("clip_key") or "")
+    source = asset.source_url or asset.local_path
+    scene_index = metadata.get("source_scene_index")
+    if source and scene_index not in (None, ""):
+        return f"{source}:scene:{scene_index}"
+    return str(metadata.get("source_scene_key") or _video_clip_key(asset) or "")
 
 
 def _segment_by_id(script: Script) -> dict[str, object]:
@@ -860,21 +890,39 @@ def _prompt_screenshot_key(data: dict) -> str:
     return str(data.get("url") or data.get("source_url") or data.get("local_path") or data.get("title") or "")
 
 
+def _screenshot_asset_key(asset: MaterialAsset) -> str:
+    return (_asset_url(asset) or asset.local_path or asset.source_url or asset.title or asset.asset_id or "").lower()
+
+
+def _mark_screenshot_bridge_used(asset: MaterialAsset, used_screenshot_keys: set[str]) -> None:
+    if asset.asset_id:
+        used_screenshot_keys.add(asset.asset_id)
+    if key := _screenshot_asset_key(asset):
+        used_screenshot_keys.add(key)
+
+
 def _prompt_video_clip_key(data: dict) -> str:
-    return str(
-        data.get("clip_key")
-        or f"{data.get('local_path') or data.get('source_url')}:{data.get('start_seconds')}:{data.get('end_seconds')}"
-        or data.get("title")
-        or ""
-    )
+    source = data.get("source_url") or data.get("url") or data.get("local_path")
+    start = data.get("start_seconds")
+    end = data.get("end_seconds")
+    if source and start not in (None, "") and end not in (None, ""):
+        try:
+            return f"{source}:{float(start):.2f}:{float(end):.2f}"
+        except Exception:
+            return f"{source}:{start}:{end}"
+    return str(data.get("clip_key") or data.get("title") or "")
 
 
 def _prompt_video_parent_key(data: dict) -> str:
-    return str(data.get("parent_key") or data.get("source_url") or data.get("local_path") or data.get("title") or "")
+    return str(data.get("source_url") or data.get("url") or data.get("local_path") or data.get("parent_key") or data.get("title") or "")
 
 
 def _prompt_video_scene_key(data: dict) -> str:
-    return str(data.get("source_scene_key") or data.get("clip_key") or "")
+    source = data.get("source_url") or data.get("url") or data.get("local_path")
+    scene_index = data.get("source_scene_index")
+    if source and scene_index not in (None, ""):
+        return f"{source}:scene:{scene_index}"
+    return str(data.get("source_scene_key") or _prompt_video_clip_key(data) or "")
 
 
 def _demote_to_material_gap_card(shot: Shot, fallback_text: str) -> None:
@@ -1247,11 +1295,15 @@ def _trim_redundant_animation_body(storyboard: Storyboard, script: Script) -> di
 
 
 _WEAK_CARD_COMPONENTS = {
+    "source_card",
     "compare_card",
     "data_card",
+    "quote_card",
     "transition_card",
     "process_card",
     "takeaway_card",
+    "reaction_card",
+    "timeline_card",
     "material_gap_card",
 }
 _GENERIC_CARD_WORDS = {
@@ -1422,6 +1474,10 @@ def _is_weak_html_anim_card(shot: Shot, segment: object | None) -> bool:
     spec = parse_visual_spec(shot.visual_prompt)
     if not spec or spec.component not in _WEAK_CARD_COMPONENTS:
         return False
+    # Standalone html/card animations are no longer allowed in production.
+    # PIPI's animation layer should be transparent/source-bound; if this is a
+    # full-frame card, replace it with factual material or a black hold.
+    return True
 
     has_source = bool((spec.source_url or "").strip() or (spec.source_name or "").strip())
     has_metrics = _spec_has_meaningful_metrics(spec, None)
@@ -1553,14 +1609,35 @@ def _animation_payload_is_useful(payload: dict) -> bool:
     return False
 
 
-def _replace_unsupported_animation_fillers(storyboard: Storyboard, script: Script | None = None) -> dict:
+def _replace_unsupported_animation_fillers(
+    storyboard: Storyboard,
+    script: Script | None = None,
+    config: dict | None = None,
+    material_pack: MaterialPack | None = None,
+    *,
+    max_parent_reuse: int = 1,
+) -> dict:
     """Turn vague concept animations into deliberate black holds.
 
     Unsupported charts like network/flow/decision_path look like fake diagrams
     when rendered by the generic animation fallback. If no concrete data payload
     exists, leave the narration breathing room instead of adding noise.
     """
+    visual_generation_cfg = ((config or {}).get("visual_generation", {}) or {})
+    local_animation_cfg = (visual_generation_cfg.get("local_animation", {}) or {})
+    local_animation_enabled = bool(local_animation_cfg.get("enabled", True))
+    videos = _ready_open_video_assets(material_pack)
+    screenshots = _enrich_screenshot_assets(_ready_screenshot_assets(material_pack), material_pack)
+    used_asset_ids: set[str] = set()
+    used_clip_keys: set[str] = set()
+    used_parent_counts: Counter[str] = Counter()
+    used_screenshot_ids: set[str] = set()
+    for existing in storyboard.shots or []:
+        _mark_used_video_prompt(existing, used_asset_ids, used_clip_keys, used_parent_counts)
+        _mark_used_screenshot_prompt(existing, used_screenshot_ids)
     replaced = 0
+    disabled_replaced = 0
+    real_replacements = 0
     for shot in storyboard.shots or []:
         if shot.visual_engine != "animation":
             continue
@@ -1568,17 +1645,133 @@ def _replace_unsupported_animation_fillers(storyboard: Storyboard, script: Scrip
             payload = json.loads(shot.visual_prompt or "")
         except Exception:
             payload = {}
-        if isinstance(payload, dict) and _animation_payload_is_useful(payload):
+        if local_animation_enabled and isinstance(payload, dict) and _animation_payload_is_useful(payload):
+            continue
+        query = _shot_material_query(shot, script) if script else (shot.visual_prompt or shot.caption_overlay)
+        asset = _pick_video_asset_for_shot(
+            videos,
+            shot.segment_id,
+            used_asset_ids,
+            used_clip_keys,
+            used_parent_counts,
+            query_text=query,
+            allow_cross_segment=True,
+            fallback_index=real_replacements,
+            max_parent_reuse=max_parent_reuse,
+        )
+        if asset:
+            shot.visual_engine = "broll"
+            shot.visual_prompt = _open_video_prompt_from_asset(asset)
+            shot.caption_overlay = ""
+            shot.transition_in = "cut"
+            shot.transition_out = "cut"
+            shot.asset_path = ""
+            shot.asset_status = "planned"
+            used_asset_ids.add(asset.asset_id)
+            used_clip_keys.add(_video_clip_key(asset))
+            used_parent_counts[_video_parent_key(asset)] += 1
+            real_replacements += 1
+            replaced += 1
+            if not local_animation_enabled:
+                disabled_replaced += 1
+            continue
+        screenshot = _pick_screenshot_bridge_asset(screenshots, query, used_screenshot_ids)
+        if screenshot:
+            shot.visual_engine = "screenshot"
+            shot.visual_prompt = _screenshot_prompt_from_asset(screenshot)
+            shot.caption_overlay = ""
+            shot.transition_in = "cut"
+            shot.transition_out = "cut"
+            shot.asset_path = ""
+            shot.asset_status = "planned"
+            _mark_screenshot_bridge_used(screenshot, used_screenshot_ids)
+            real_replacements += 1
+            replaced += 1
+            if not local_animation_enabled:
+                disabled_replaced += 1
             continue
         shot.visual_engine = "blank"
-        shot.visual_prompt = "no trustworthy material for this beat; hold black"
+        shot.visual_prompt = (
+            "local_animation_disabled_hold_black"
+            if not local_animation_enabled
+            else "no trustworthy material for this beat; hold black"
+        )
         shot.caption_overlay = ""
         shot.transition_in = "cut"
         shot.transition_out = "cut"
         shot.asset_path = ""
         shot.asset_status = "planned"
         replaced += 1
-    return {"unsupported_animation_fillers_blank": replaced}
+        if not local_animation_enabled:
+            disabled_replaced += 1
+    return {
+        "unsupported_animation_fillers_blank": replaced,
+        "disabled_animation_fillers_blank": disabled_replaced,
+        "disabled_animation_replaced_with_material": real_replacements,
+    }
+
+
+def _fill_blank_shots_with_material(
+    storyboard: Storyboard,
+    script: Script,
+    material_pack: MaterialPack | None,
+    *,
+    max_parent_reuse: int = 1,
+) -> dict:
+    """Use verified material for black holds before accepting an empty shot."""
+    videos = _ready_open_video_assets(material_pack)
+    screenshots = _enrich_screenshot_assets(_ready_screenshot_assets(material_pack), material_pack)
+    if not videos and not screenshots:
+        return {"blank_shots_filled_with_material": 0}
+    used_asset_ids: set[str] = set()
+    used_clip_keys: set[str] = set()
+    used_parent_counts: Counter[str] = Counter()
+    used_screenshot_ids: set[str] = set()
+    for existing in storyboard.shots or []:
+        _mark_used_video_prompt(existing, used_asset_ids, used_clip_keys, used_parent_counts)
+    filled = 0
+    for shot in storyboard.shots or []:
+        if shot.visual_engine != "blank":
+            continue
+        if float(shot.duration or 0) < 0.45:
+            continue
+        query = _shot_material_query(shot, script)
+        asset = _pick_video_asset_for_shot(
+            videos,
+            shot.segment_id,
+            used_asset_ids,
+            used_clip_keys,
+            used_parent_counts,
+            query_text=query,
+            allow_cross_segment=True,
+            fallback_index=filled,
+            max_parent_reuse=max_parent_reuse,
+        )
+        if asset:
+            shot.visual_engine = "broll"
+            shot.visual_prompt = _open_video_prompt_from_asset(asset)
+            shot.caption_overlay = ""
+            shot.transition_in = "cut"
+            shot.transition_out = "cut"
+            shot.asset_path = ""
+            shot.asset_status = "planned"
+            used_asset_ids.add(asset.asset_id)
+            used_clip_keys.add(_video_clip_key(asset))
+            used_parent_counts[_video_parent_key(asset)] += 1
+            filled += 1
+            continue
+        screenshot = _pick_screenshot_bridge_asset(screenshots, query, used_screenshot_ids)
+        if screenshot:
+            shot.visual_engine = "screenshot"
+            shot.visual_prompt = _screenshot_prompt_from_asset(screenshot)
+            shot.caption_overlay = ""
+            shot.transition_in = "cut"
+            shot.transition_out = "cut"
+            shot.asset_path = ""
+            shot.asset_status = "planned"
+            _mark_screenshot_bridge_used(screenshot, used_screenshot_ids)
+            filled += 1
+    return {"blank_shots_filled_with_material": filled}
 
 
 def _has_internal_public_marker(text: object) -> bool:
@@ -2091,9 +2284,9 @@ def _material_usage_settings(config: dict) -> tuple[str, int]:
     usage = ((config or {}).get("director", {}) or {}).get("material_usage", {}) or {}
     mode = str(usage.get("mode") or "balanced")
     try:
-        parent_reuse = int(usage.get("max_parent_reuse", 2))
+        parent_reuse = int(usage.get("max_parent_reuse", 1))
     except Exception:
-        parent_reuse = 2
+        parent_reuse = 1
     return mode, max(1, parent_reuse)
 
 
@@ -2109,9 +2302,9 @@ def _max_video_query_shots_without_ready_videos(config: dict) -> int:
 def _max_screenshot_reuse_per_url(config: dict) -> int:
     usage = ((config or {}).get("director", {}) or {}).get("material_usage", {}) or {}
     try:
-        value = int(usage.get("max_screenshot_reuse_per_url", 2))
+        value = int(usage.get("max_screenshot_reuse_per_url", 1))
     except Exception:
-        value = 2
+        value = 1
     return max(1, value)
 
 
@@ -2149,6 +2342,108 @@ def _max_screenshot_shot_seconds(config: dict) -> float:
     except Exception:
         value = 3.4
     return max(2.0, min(_max_single_shot_seconds(config), value))
+
+
+def _ai_gen_policy(config: dict) -> dict:
+    raw = (((config or {}).get("director", {}) or {}).get("ai_gen_policy", {}) or {})
+    enabled = bool(raw.get("enabled", False))
+
+    def set_value(key: str, default: list[str]) -> set[str]:
+        value = raw.get(key, default)
+        if isinstance(value, str):
+            return {value}
+        return {str(item) for item in (value or default)}
+
+    try:
+        max_shots = int(raw.get("max_shots_per_video", 0))
+    except Exception:
+        max_shots = 0
+    return {
+        "enabled": enabled,
+        "provider": str(raw.get("provider") or "seedance"),
+        "max_shots_per_video": max(0, max_shots),
+        "purposes": set_value("purposes", ["hook", "opinion", "utility", "outro"]),
+        "protected_purposes": set_value(
+            "protected_purposes",
+            ["setup", "evidence", "main_info", "reveal", "data"],
+        ),
+        "replace_engines": set_value("replace_engines", ["image_motion", "html_anim", "blank"]),
+        "prompt_suffix": str(
+            raw.get("prompt_suffix")
+            or (
+                "cinematic AI-generated visual bridge for an AI podcast, realistic editorial style, "
+                "subtle motion, no readable text, no subtitles, no logos, no watermark"
+            )
+        ),
+    }
+
+
+def _ai_generated_video_prompt_block(config: dict) -> str:
+    policy = _ai_gen_policy(config)
+    if not policy["enabled"] or policy["max_shots_per_video"] <= 0:
+        return "\n## AI 生成视频策略\n- 当前关闭：不要主动使用 ai_gen。\n"
+    return (
+        "\n## AI 生成视频策略\n"
+        f"- provider: {policy['provider']}（通过 ai_gen 进入 quota_pool；当前环境会路由到 Seedance）\n"
+        f"- 最多 {policy['max_shots_per_video']} 个镜头使用 ai_gen\n"
+        f"- 可用段落 purpose: {', '.join(sorted(policy['purposes']))}\n"
+        f"- 禁止替代真实证据的 purpose: {', '.join(sorted(policy['protected_purposes']))}\n"
+        "- ai_gen 只用于开场气氛、观点/建议/收束、缺素材的概念桥接；不要伪装成截图、新闻现场或来源证据。\n"
+    )
+
+
+def _ai_gen_prompt_for_segment(shot: Shot, segment: object | None, suffix: str) -> str:
+    parts = [
+        getattr(segment, "visual_hint", "") if segment else "",
+        getattr(segment, "text", "") if segment else "",
+        shot.visual_prompt,
+    ]
+    base = sanitize_public_text(" ".join(str(part or "") for part in parts)).strip()
+    base = re.sub(r"\s+", " ", base)
+    if len(base) > 360:
+        base = base[:360]
+    return f"{base or 'AI podcast visual bridge'}, {suffix}"
+
+
+def _apply_ai_generated_video_policy(storyboard: Storyboard, script: Script, config: dict) -> dict:
+    policy = _ai_gen_policy(config)
+    if not policy["enabled"] or policy["max_shots_per_video"] <= 0:
+        return {"ai_gen_policy_enabled": bool(policy["enabled"]), "ai_gen_policy_converted": 0}
+
+    segment_by_id = _segment_by_id(script)
+    existing = sum(1 for shot in storyboard.shots if shot.visual_engine == "ai_gen")
+    budget = max(0, policy["max_shots_per_video"] - existing)
+    converted = 0
+    for shot in sorted(storyboard.shots, key=lambda item: item.order):
+        if converted >= budget:
+            break
+        if shot.visual_engine == "ai_gen":
+            continue
+        if shot.visual_engine not in policy["replace_engines"]:
+            continue
+        segment = segment_by_id.get(shot.segment_id)
+        purpose = (getattr(segment, "purpose", "") or "").lower()
+        if purpose not in policy["purposes"] or purpose in policy["protected_purposes"]:
+            continue
+        if _bound_visual_from_segment(segment):
+            continue
+        shot.visual_engine = "ai_gen"
+        shot.visual_prompt = _ai_gen_prompt_for_segment(shot, segment, policy["prompt_suffix"])
+        shot.caption_overlay = ""
+        shot.transition_in = "cut"
+        shot.transition_out = "cut"
+        shot.asset_path = ""
+        shot.asset_status = "planned"
+        converted += 1
+
+    return {
+        "ai_gen_policy_enabled": True,
+        "ai_gen_policy_provider": policy["provider"],
+        "ai_gen_policy_budget": policy["max_shots_per_video"],
+        "ai_gen_policy_existing": existing,
+        "ai_gen_policy_converted": converted,
+        "ai_gen_shots_after_policy": sum(1 for shot in storyboard.shots if shot.visual_engine == "ai_gen"),
+    }
 
 
 def _compact_materials_block(
@@ -2224,7 +2519,7 @@ def _dedupe_storyboard_video_clips(
     storyboard: Storyboard,
     material_pack: MaterialPack | None,
     *,
-    max_parent_reuse: int = 2,
+    max_parent_reuse: int = 1,
 ) -> dict:
     videos = _ready_open_video_assets(material_pack)
     screenshots = _enrich_screenshot_assets(_ready_screenshot_assets(material_pack), material_pack)
@@ -2233,22 +2528,33 @@ def _dedupe_storyboard_video_clips(
     used_scene_keys: set[str] = set()
     used_parent_counts: Counter[str] = Counter()
     used_asset_ids: set[str] = set()
+    used_screenshot_keys: set[str] = set()
     replaced = 0
     demoted = 0
+    for existing in storyboard.shots:
+        if data := _screenshot_prompt_data(existing):
+            key = _prompt_screenshot_key(data).lower()
+            if key:
+                used_screenshot_keys.add(key)
 
     def replace_with_screenshot_or_gap(shot: Shot, fallback_text: str) -> None:
         nonlocal screenshot_i
         if screenshots:
-            asset = screenshots[screenshot_i % len(screenshots)]
-            screenshot_i += 1
-            shot.visual_engine = "screenshot"
-            shot.visual_prompt = _screenshot_prompt_from_asset(asset)
-            shot.caption_overlay = ""
-            shot.transition_in = "cut"
-            shot.transition_out = "cut"
-            shot.asset_path = ""
-            shot.asset_status = "planned"
-            return
+            for _ in screenshots:
+                asset = screenshots[screenshot_i % len(screenshots)]
+                screenshot_i += 1
+                key = _screenshot_asset_key(asset)
+                if (asset.asset_id and asset.asset_id in used_screenshot_keys) or (key and key in used_screenshot_keys):
+                    continue
+                shot.visual_engine = "screenshot"
+                shot.visual_prompt = _screenshot_prompt_from_asset(asset)
+                shot.caption_overlay = ""
+                shot.transition_in = "cut"
+                shot.transition_out = "cut"
+                shot.asset_path = ""
+                shot.asset_status = "planned"
+                _mark_screenshot_bridge_used(asset, used_screenshot_keys)
+                return
         _demote_to_material_gap_card(shot, fallback_text)
 
     for shot in storyboard.shots:
@@ -2342,16 +2648,19 @@ def _split_overlong_semantic_broll(
     material_pack: MaterialPack | None = None,
     config: dict | None = None,
     *,
-    max_parent_reuse: int = 2,
+    max_parent_reuse: int = 1,
 ) -> dict:
     """Do not stretch a short semantic video slice over a long narration beat."""
     segment_by_id = _segment_by_id(script)
     videos = _ready_open_video_assets(material_pack)
+    screenshots = _enrich_screenshot_assets(_ready_screenshot_assets(material_pack), material_pack)
     used_asset_ids: set[str] = set()
     used_clip_keys: set[str] = set()
     used_parent_counts: Counter[str] = Counter()
+    used_screenshot_ids: set[str] = set()
     for existing in storyboard.shots:
         _mark_used_video_prompt(existing, used_asset_ids, used_clip_keys, used_parent_counts)
+        _mark_used_screenshot_prompt(existing, used_screenshot_ids)
     cfg = config or {}
     director_cfg = (cfg.get("director", {}) if isinstance(cfg, dict) else {}) or {}
     fill_cfg = (director_cfg.get("semantic_broll_fill", {}) if isinstance(director_cfg, dict) else {}) or {}
@@ -2359,6 +2668,7 @@ def _split_overlong_semantic_broll(
     out: list[Shot] = []
     split = 0
     video_fillers = 0
+    screenshot_fillers = 0
     blank_fillers = 0
     animation_fillers = 0
     for shot in sorted(storyboard.shots, key=lambda item: item.order):
@@ -2395,6 +2705,14 @@ def _split_overlong_semantic_broll(
                 used_clip_keys.add(_video_clip_key(asset))
                 used_parent_counts[_video_parent_key(asset)] += 1
                 video_fillers += 1
+            elif screenshot := _pick_screenshot_bridge_asset(
+                screenshots,
+                _segment_material_query(shot, script) or _shot_material_query(shot, script),
+                used_screenshot_ids,
+            ):
+                bridge = _screenshot_bridge_shot(source=shot, asset=screenshot, duration=fill_duration, index=fill_idx)
+                _mark_screenshot_bridge_used(screenshot, used_screenshot_ids)
+                screenshot_fillers += 1
             elif allow_animation_fill and bound and bound[0] == "animation":
                 engine, prompt = bound
                 bridge = Shot(
@@ -2436,6 +2754,7 @@ def _split_overlong_semantic_broll(
     return {
         "overlong_semantic_broll_split": split,
         "overlong_semantic_broll_video_fillers": video_fillers,
+        "overlong_semantic_broll_screenshot_fillers": screenshot_fillers,
         "overlong_semantic_broll_blank_fillers": blank_fillers,
         "overlong_semantic_broll_animation_fillers": animation_fillers,
     }
@@ -2458,6 +2777,15 @@ def _mark_used_video_prompt(
         used_parent_counts[parent_key] += 1
 
 
+def _mark_used_screenshot_prompt(shot: Shot, used_screenshot_keys: set[str]) -> None:
+    data = _screenshot_prompt_data(shot)
+    if not data:
+        return
+    key = _prompt_screenshot_key(data).lower()
+    if key:
+        used_screenshot_keys.add(key)
+
+
 def _video_bridge_shot(
     *,
     source: Shot,
@@ -2472,6 +2800,51 @@ def _video_bridge_shot(
         duration=duration,
         visual_engine="broll",
         visual_prompt=_open_video_prompt_from_asset(asset),
+        caption_overlay="",
+        transition_in="cut",
+        transition_out=source.transition_out or "cut",
+        scene_position=source.scene_position or "insert",
+        asset_status="planned",
+    )
+
+
+def _pick_screenshot_bridge_asset(
+    screenshots: list[MaterialAsset],
+    query_text: str | None,
+    used_screenshot_keys: set[str],
+) -> MaterialAsset | None:
+    candidates: list[tuple[float, MaterialAsset]] = []
+    for asset in screenshots:
+        key = _screenshot_asset_key(asset)
+        if asset.asset_id in used_screenshot_keys or (key and key in used_screenshot_keys):
+            continue
+        score = _material_asset_relevance_score(asset, query_text)
+        if score >= 0.02:
+            candidates.append((score, asset))
+    candidates.sort(key=lambda row: row[0], reverse=True)
+    if candidates:
+        return candidates[0][1]
+    for asset in screenshots:
+        key = _screenshot_asset_key(asset)
+        if asset.asset_id not in used_screenshot_keys and (not key or key not in used_screenshot_keys):
+            return asset
+    return None
+
+
+def _screenshot_bridge_shot(
+    *,
+    source: Shot,
+    asset: MaterialAsset,
+    duration: float,
+    index: int,
+) -> Shot:
+    return Shot(
+        shot_id=f"{source.shot_id}_source_bridge_{index}",
+        segment_id=source.segment_id,
+        order=source.order,
+        duration=duration,
+        visual_engine="screenshot",
+        visual_prompt=_screenshot_prompt_from_asset(asset),
         caption_overlay="",
         transition_in="cut",
         transition_out=source.transition_out or "cut",
@@ -2511,7 +2884,7 @@ def _split_overlong_visual_shots(
     material_pack: MaterialPack | None,
     config: dict,
     *,
-    max_parent_reuse: int = 2,
+    max_parent_reuse: int = 1,
 ) -> dict:
     """Break long screenshots/animations before render so one visual never drags.
 
@@ -2522,15 +2895,19 @@ def _split_overlong_visual_shots(
     max_single = _max_single_shot_seconds(config)
     max_screenshot = _max_screenshot_shot_seconds(config)
     videos = _ready_open_video_assets(material_pack)
+    screenshots = _enrich_screenshot_assets(_ready_screenshot_assets(material_pack), material_pack)
     segment_by_id = _segment_by_id(script)
     used_asset_ids: set[str] = set()
     used_clip_keys: set[str] = set()
     used_parent_counts: Counter[str] = Counter()
+    used_screenshot_ids: set[str] = set()
     for shot in storyboard.shots:
         _mark_used_video_prompt(shot, used_asset_ids, used_clip_keys, used_parent_counts)
+        _mark_used_screenshot_prompt(shot, used_screenshot_ids)
 
     split = 0
     video_bridges = 0
+    screenshot_bridges = 0
     motion_bridges = 0
     out: list[Shot] = []
     for shot in sorted(storyboard.shots, key=lambda item: item.order):
@@ -2565,6 +2942,14 @@ def _split_overlong_visual_shots(
                 used_clip_keys.add(_video_clip_key(asset))
                 used_parent_counts[_video_parent_key(asset)] += 1
                 video_bridges += 1
+            elif screenshot := _pick_screenshot_bridge_asset(
+                screenshots,
+                _segment_material_query(shot, script) or _shot_material_query(shot, script),
+                used_screenshot_ids,
+            ):
+                bridge = _screenshot_bridge_shot(source=shot, asset=screenshot, duration=duration, index=bridge_index)
+                _mark_screenshot_bridge_used(screenshot, used_screenshot_ids)
+                screenshot_bridges += 1
             else:
                 bridge = _motion_bridge_shot(source=shot, segment=segment, duration=duration, index=bridge_index)
                 motion_bridges += 1
@@ -2578,6 +2963,7 @@ def _split_overlong_visual_shots(
     return {
         "overlong_visual_shots_split": split,
         "overlong_visual_video_bridges": video_bridges,
+        "overlong_visual_screenshot_bridges": screenshot_bridges,
         "overlong_visual_motion_bridges": motion_bridges,
     }
 
@@ -2587,8 +2973,8 @@ def _dedupe_storyboard_screenshots(
     script: Script,
     material_pack: MaterialPack | None,
     *,
-    max_reuse_per_url: int = 2,
-    max_parent_reuse: int = 2,
+    max_reuse_per_url: int = 1,
+    max_parent_reuse: int = 1,
 ) -> dict:
     """Thin repeated source screenshots after LLM/director generation.
 
@@ -2714,7 +3100,7 @@ def _boost_storyboard_video_ratio(
     *,
     target_video_ratio: float = 0.5,
     min_screenshot_shots: int = 5,
-    max_parent_reuse: int = 3,
+    max_parent_reuse: int = 1,
 ) -> dict:
     """Promote downloaded video clips from accent material to the main line.
 
@@ -2872,7 +3258,7 @@ def _inject_material_pack_assets(
     material_pack: MaterialPack | None,
     *,
     material_mode: str = "balanced",
-    max_parent_reuse: int = 2,
+    max_parent_reuse: int = 1,
     max_screenshot_reuse_per_url: int = 1,
     max_video_query_shots_without_ready_videos: int = 4,
     scene_plan_by_segment: dict[str, dict] | None = None,
@@ -3399,6 +3785,7 @@ def run(state: PipiState) -> PipiState:
     materials_block = _compact_materials_block(pack, material_pack, safe_screenshot_targets)
 
     package_block = _story_package_block(state)
+    ai_gen_policy_block = _ai_generated_video_prompt_block(state.config)
     material_gate = evaluate_material_gate(state)
     no_fallback_mode = bool(((state.config or {}).get("pipeline", {}) or {}).get("no_fallback_mode", False))
     if material_gate["enabled"] and not material_gate["ok"]:
@@ -3430,6 +3817,7 @@ def run(state: PipiState) -> PipiState:
 {treatment_block}
 {materials_block}
 {package_block}
+{ai_gen_policy_block}
 
 ## 输出规格
 分辨率: {target_res}
@@ -3437,22 +3825,22 @@ def run(state: PipiState) -> PipiState:
 
 按 prompt 给出 storyboard JSON。**特别注意**：
 - 同一个 scene_anchor_id 至少**连续覆盖 2-3 段**（不要每段切一次场景）
-- image_motion / comfy_image 只是最后兜底；不要主动使用生成图；优先真实截图、本地 semantic_clip/video_clip、animation
+- image_motion / comfy_image 只是最后兜底；优先真实截图、本地 semantic_clip/video_clip；ai_gen 只按上方 AI 生成视频策略用于概念桥接
 - comfy_image 只能用于明确缺真实素材的概念补画面，不能作为来源证据，不能伪装成真实截图/新闻现场
 - 整片 scene_anchor 切换 ≤ 4 次
-- 凡是段落讲数据 → 必须用 animation
+- 凡是段落讲数据 → 优先用真实截图/视频承载，再用透明 overlay 标注；不要生成独立数据卡
 - 凡是段落讲演讲/演示 → 必须用 clip_search（用 treatment 的 protagonist 实体名）
 - 凡是段落讲推文/论文/新闻 → 必须用 screenshot（从 materials 里挑）
 - 如果 materials 里有 semantic_clip，优先按 segment_id 匹配使用 broll；不要随意换到不相关段落
 - 如果素材包里有 ready/candidate 的 web_screenshot 或 open_image，优先把它们用于 evidence/reveal 段
 - 如果素材包里有 ready 且 local 不为空的 semantic_clip/video_clip，必须把 1-2 个 setup/reveal/evidence 段做成 broll，visual_prompt 填该素材 JSON，保留 start_seconds/end_seconds/clip_key
-- 如果 story_package 标记某段 coverage_status=missing，只能用无字 image_motion 或数据 animation 承接，不能编造来源截图或本地视频
+- 如果 story_package 标记某段 coverage_status=missing，只能用黑场/真实素材补抓结果承接，不能编造来源截图、本地视频或数据卡
 - material_backfill_requests 是内部补素材任务；当前 run 不要假装已经抓到了，也不要把“资料缺口 / 二次补抓 / 导演重排 / 转场补位”等内部流程词写进画面
-- ai_video_placeholders 是未来预留位，当前 enabled=false，不要调用 AI 视频，也不要写成已生成视频
+- 如果需要 Seedance/AI 生成视频镜头，visual_engine 必须明确写 ai_gen；不要把 AI 生成内容写成 broll/screenshot/clip_search
 - 如果素材包里只有 video_query，不要假装已经有本地视频，仍使用 clip_search 引擎
 - failed/skipped 或不可访问来源不能作为视觉主线，不要生成它们的 source card
 - code_video / freeze_frame / reaction 加起来 ≤ 3 个
-- 不要生成 transition_card / process_card / material_gap_card；结构化数字只允许用 animation 或 data_card
+- 不要生成 transition_card / process_card / material_gap_card / data_card / compare_card / quote_card / source_card 这类整屏卡片；结构化数字只允许作为真实素材上的短标注 overlay
 - 画面里不要渲染与字幕相同的大段文案；code_video 只给数字、时间线、对比表这类结构化信息用
 - hook/punchline 不要用整句文字定格卡，优先使用当天代表性截图、本地 open_video 或本地 HTML/Canvas 动效
 """
@@ -3587,7 +3975,31 @@ def run(state: PipiState) -> PipiState:
     )
     material_injection.update(_replace_weak_html_anim_cards(sb, script))
     if bool((((state.config or {}).get("director", {}) or {}).get("blank_unsupported_animation", True))):
-        material_injection.update(_replace_unsupported_animation_fillers(sb, script))
+        material_injection.update(
+            _replace_unsupported_animation_fillers(
+                sb,
+                script,
+                state.config,
+                material_pack,
+                max_parent_reuse=max_parent_reuse,
+            )
+        )
+    material_injection.update(
+        _fill_blank_shots_with_material(sb, script, material_pack, max_parent_reuse=max_parent_reuse)
+    )
+    material_injection.update(
+        _dedupe_storyboard_video_clips(sb, material_pack, max_parent_reuse=max_parent_reuse)
+    )
+    material_injection.update(
+        _dedupe_storyboard_screenshots(
+            sb,
+            script,
+            material_pack,
+            max_reuse_per_url=_max_screenshot_reuse_per_url(state.config),
+            max_parent_reuse=max_parent_reuse,
+        )
+    )
+    material_injection.update(_apply_ai_generated_video_policy(sb, script, state.config))
     material_injection.update(_sanitize_storyboard_public_text(sb, script))
     material_injection["material_mode"] = material_mode
     if used_director_fallback:

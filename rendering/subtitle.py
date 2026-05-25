@@ -13,18 +13,24 @@ from __future__ import annotations
 
 import os
 import re
+from itertools import pairwise
 from pathlib import Path
 
 import pysubs2
 
+from core.segment_alignment import refresh_script_action_units
 from core.state import PipiState, Speaker, VoiceClip
+from rendering.chinese_boundary import merge_caption_tokens
 from rendering.layout import subtitle_y_ratio
 from rendering.subtitle_aligners import align_word_timestamps
+from rendering.subtitle_director import build_subtitle_cues
 from rendering.subtitle_segmenter import (
     SubtitleSegmenterConfig,
-    readability_issues as segmenter_readability_issues,
-    segment_subtitles,
 )
+from rendering.subtitle_segmenter import (
+    readability_issues as segmenter_readability_issues,
+)
+from rendering.subtitle_terms import AI_PROTECTED_TERMS, normalize_ai_terms
 
 DEFAULT_CN_FONT = os.getenv("PIPI_CAPTION_FONT", "Hiragino Sans GB")
 DEFAULT_INTER_SEGMENT_GAP_SECONDS = 0.08
@@ -45,9 +51,28 @@ HIGHLIGHT_PATTERNS = [
 HIGHLIGHT_RE = re.compile("|".join(HIGHLIGHT_PATTERNS))
 
 
-def _styles(brand: dict):
+def _styles(brand: dict, subtitle_cfg: dict | None = None):
     colors = brand.get("visual_brand", {}).get("colors", {})
     fontname = DEFAULT_CN_FONT
+    cfg = subtitle_cfg or {}
+    try:
+        font_size = int(cfg.get("font_size", MAIN_CAPTION_FONT_SIZE))
+    except Exception:
+        font_size = MAIN_CAPTION_FONT_SIZE
+    font_size = max(28, min(120, font_size))
+    try:
+        outline = int(cfg.get("outline", 6))
+    except Exception:
+        outline = 6
+    try:
+        shadow = int(cfg.get("shadow", 2))
+    except Exception:
+        shadow = 2
+    try:
+        alignment = int(cfg.get("alignment", 5))
+    except Exception:
+        alignment = 5
+    alignment = alignment if 1 <= alignment <= 9 else 5
 
     def to_ass(hex_color: str) -> str:
         c = hex_color.lstrip("#")
@@ -63,38 +88,38 @@ def _styles(brand: dict):
 
     return {
         "Default": pysubs2.SSAStyle(
-            fontname=fontname, fontsize=MAIN_CAPTION_FONT_SIZE,
+            fontname=fontname, fontsize=font_size,
             primarycolor=text_color,
             outlinecolor=outline_color, backcolor="&H80000000",
-            bold=1, outline=6, shadow=2,
-            alignment=5, marginl=92, marginr=92, marginv=0,
+            bold=1, outline=outline, shadow=shadow,
+            alignment=alignment, marginl=92, marginr=92, marginv=0,
         ),
         "old_p": pysubs2.SSAStyle(
-            fontname=fontname, fontsize=MAIN_CAPTION_FONT_SIZE,
+            fontname=fontname, fontsize=font_size,
             primarycolor=speaker_a_color,
-            outlinecolor=outline_color, outline=6, shadow=2, bold=1,
-            alignment=5, marginl=92, marginr=92, marginv=0,
+            outlinecolor=outline_color, outline=outline, shadow=shadow, bold=1,
+            alignment=alignment, marginl=92, marginr=92, marginv=0,
         ),
         "xiao_pi": pysubs2.SSAStyle(
-            fontname=fontname, fontsize=MAIN_CAPTION_FONT_SIZE,
+            fontname=fontname, fontsize=font_size,
             primarycolor=speaker_b_color,
-            outlinecolor=outline_color, outline=6, shadow=2, bold=1,
-            alignment=5, marginl=92, marginr=92, marginv=0,
+            outlinecolor=outline_color, outline=outline, shadow=shadow, bold=1,
+            alignment=alignment, marginl=92, marginr=92, marginv=0,
         ),
         "fullscreen": pysubs2.SSAStyle(
-            fontname=fontname, fontsize=MAIN_CAPTION_FONT_SIZE,
+            fontname=fontname, fontsize=font_size,
             primarycolor=text_color,
             outlinecolor=outline_color,
-            outline=6, shadow=2, bold=1,
-            alignment=5,
+            outline=outline, shadow=shadow, bold=1,
+            alignment=alignment,
         ),
         "golden_quote": pysubs2.SSAStyle(
-            fontname=fontname, fontsize=MAIN_CAPTION_FONT_SIZE,
+            fontname=fontname, fontsize=font_size,
             primarycolor=text_color,
             outlinecolor=outline_color,
             backcolor="&HE0000000",
-            outline=6, shadow=2, bold=1,
-            alignment=5, borderstyle=4,
+            outline=outline, shadow=shadow, bold=1,
+            alignment=alignment, borderstyle=4,
         ),
     }
 
@@ -110,6 +135,7 @@ def _word_timestamps_whisper(
     fallback_backend: str | None = "faster_whisper",
     stable_ts_options: dict | None = None,
     whisperx_options: dict | None = None,
+    funasr_options: dict | None = None,
 ) -> list[dict]:
     """Word timestamps through the configured local alignment backend."""
     result = align_word_timestamps(
@@ -123,6 +149,7 @@ def _word_timestamps_whisper(
         compute_type=compute_type or "int8",
         stable_ts_options=stable_ts_options,
         whisperx_options=whisperx_options,
+        funasr_options=funasr_options,
     )
     _word_timestamps_whisper.last_backend = result.backend
     _word_timestamps_whisper.last_attempts = result.attempts
@@ -184,6 +211,7 @@ def _hex_to_ass(hex_color: str) -> str:
 
 
 CAPTION_PROTECTED_PHRASES = [
+    *AI_PROTECTED_TERMS,
     "TrustedAccessforCyber",
     "GPT-5.5-Cyber",
     "OpenAI推出",
@@ -239,12 +267,29 @@ CAPTION_PROTECTED_PHRASES = [
     "为什么OpenAI的",
     "Claude Code on your Phone",
     "Claude Code",
+    "Hugging Face",
+    "Gemini 3.5 Flash",
+    "Gemini 3.5",
+    "Gemini 3",
+    "Google I/O",
     "Google和Microsoft",
+    "Google DeepMind",
     "OpenAI和Google",
+    "OpenAI for Singapore",
+    "Content Credentials",
+    "content provenance",
+    "Cursor Composer 2.5",
+    "Tensor RT-LLM",
+    "Chain-of-Thought",
+    "GitHub trending",
+    "building blocks",
+    "foundation model",
     "GCP Vertex AI",
     "Azure OpenAI",
     "DeepSeek R 1",
+    "DeepSeek V4",
     "Qwen 3",
+    "Qwen 3.7",
     "GPT 5.5-Cyber",
     "但是这个词",
     "在这里",
@@ -315,6 +360,20 @@ CAPTION_PROTECTED_PHRASES = [
     "术语一致性",
     "证据追溯",
     "本地优先",
+    "API稳定性",
+    # Film explainer names/phrases. Keep these intact in captions even when
+    # the generic news caption length limit is tight.
+    "美国精神病人",
+    "帕特里克·贝特曼",
+    "帕特里克",
+    "贝特曼",
+    "保罗·艾伦",
+    "保罗艾伦",
+    "多西娅餐厅",
+    "多西亚",
+    "八十年代末",
+    "纽约华尔街",
+    "华尔街",
     # Generic Chinese academic / explainer phrases. These are intentionally
     # lightweight so the local caption path does not need HanLP/LTP at runtime.
     "人工智能",
@@ -367,19 +426,21 @@ CN_KEEP_TOGETHER_PAIRS = {
     "单次", "失败", "重试", "不是", "并不", "真实", "世界", "发布会",
     "我们", "他们", "提出", "一种", "基于", "注意", "机制", "训练", "数据",
     "不足", "容易", "过拟", "拟合", "准确", "实验", "发现", "一个", "一些",
-    "一种", "这个", "那个", "尽量", "继续", "消息", "保留", "版式", "编辑",
+    "这个", "那个", "尽量", "继续", "消息", "保留", "版式", "编辑",
     "生成", "图片", "入口", "迁移", "视频", "时间", "时间线", "位置", "字幕",
     "断句", "口播", "配音", "语音", "播放", "停顿", "合理", "专业", "论文",
     "阅读", "翻译", "综述", "草稿", "术语", "一致", "一致性", "追溯", "证据链",
-    "工作台", "本地", "优先", "格式", "复杂", "文档", "素材", "剪辑", "画面",
+    "工作台", "本地", "优先", "格式", "复杂", "素材", "剪辑", "画面",
     "能继续", "又往", "会断", "会卡", "简单", "更新", "滚动", "名字", "品牌", "半截", "动作",
-    "为什么", "什么", "判断", "框架", "立刻", "出戏", "画面", "对上", "影响",
+    "为什么", "什么", "判断", "框架", "立刻", "出戏", "对上", "影响",
     "窗口", "边缘", "主体", "断在", "卡在", "放在", "落在", "停在", "留在",
     "藏在", "写在", "放到", "卡到", "落到", "讲到", "说到", "提到", "回到",
     "接到", "给到", "放进", "接进", "走进", "塞进", "写成", "做成", "变成",
     "切成", "拆成", "合成", "说成", "看成", "当成", "交给", "发给", "留给",
     "拍成", "断成", "压到", "降到", "扩到", "挪到", "归到", "切到", "喝到",
-    "困在", "意识", "识到", "自己", "文字", "成本", "留存", "区间", "提示",
+    "困在", "意识", "识到", "自己", "文字", "留存", "区间", "提示",
+    "前面", "后面", "自然", "答案", "引擎", "网页", "主窗口",
+    "字幕模块", "精修", "强制", "对齐", "时间戳",
 }
 CN_BAD_LINE_END = set("开转推上发布模企基真信热低证来反调单失重不并真世一尽继消生编格复字口配语播停合专论阅翻综草术一追工本优视时素剪画能又滚名品半主边窗断卡放落停留藏写讲说提回接给走塞做变切拆合看当交发简更")
 CN_BAD_LINE_START = set("始向出线布会型业础正号点迟据源复用次败试是实界个量续息成辑式杂频幕音顿理业文读译述稿语致溯作地先间材辑面续往动字牌截体缘口在到进成给单新")
@@ -393,7 +454,7 @@ CN_CLAUSE_SUBJECT_STARTERS = (
 )
 CN_COVERB_OR_INCOMPLETE_ENDINGS = (
     "基于", "为了", "由于", "通过", "对于", "关于", "随着", "按照", "根据",
-    "把", "被", "对", "给", "从", "在", "用", "和", "与", "及", "或",
+    "把", "被", "对", "给", "从", "在", "用", "往", "和", "与", "及", "或",
 )
 CN_RESULT_COMPLEMENT_SUFFIXES = (
     "断在", "卡在", "放在", "落在", "停在", "留在", "藏在", "写在", "困在",
@@ -415,7 +476,8 @@ CN_WEAK_LINE_STARTERS = (
 )
 CN_COMPLETE_SHORT_ENDINGS = (
     "踩了刹车", "立刻出戏", "音画脱节", "完全不同", "产品信号", "值得看的信号",
-    "几毛钱",
+    "几毛钱", "表面看", "先看", "再看", "别只盯", "稳定性", "模型了", "有3条",
+    "是输了",
 )
 
 
@@ -428,7 +490,7 @@ _ASCII_WORD_BOUNDARY_HINTS = [
     "Microsoft", "Amazon", "Nvidia", "Hugging", "Face", "GPT",
     "growing", "growth", "revenue", "while", "everyone", "else", "laying",
     "is", "off", "their", "workforce", "year", "month", "model", "models", "agent",
-    "agents", "safety", "trust", "source", "video",
+    "agents", "safety", "trust", "source", "video", "foundation", "building", "blocks",
 ]
 
 
@@ -462,7 +524,7 @@ def _visible_len(text: str) -> int:
             length += 0.78
         else:
             length += 1.0
-    return int(round(length))
+    return round(length)
 
 
 def _normalize_caption_text(text: str) -> str:
@@ -471,10 +533,28 @@ def _normalize_caption_text(text: str) -> str:
         "TrustedAccessforCyber": "Trusted Access for Cyber",
         "TrustedAccess": "Trusted Access",
         "GPT5.5Cyber": "GPT-5.5-Cyber",
+        "Google Deep Mind": "Google DeepMind",
+        "GitHubtrending": "GitHub trending",
+        "Git Hubtrending": "GitHub trending",
+        "Git Hub trending": "GitHub trending",
+        "buildingblocks": "building blocks",
+        "buildingbl ocks": "building blocks",
+        "Chain-of-T hought": "Chain-of-Thought",
+        "chain-of-t hought": "Chain-of-Thought",
+        "Importantcaveat": "Important caveat",
+        "Thetopicis": "The topic is",
     }
     for old, new in replacements.items():
         out = out.replace(old, new)
+    out = normalize_ai_terms(out)
+    out = re.sub(r"(?i)\bchain\s*-\s*of\s*-\s*thought\b", "Chain-of-Thought", out)
+    out = re.sub(r"(?i)\bAPI\s+稳定性", "API稳定性", out)
+    out = re.sub(r"(?i)(?<![A-Za-z])(Gemini)\s*(\d(?:\.\d+)?)\s*(Flash|Pro|Preview)\b", r"\1 \2 \3", out)
+    out = re.sub(r"(?i)\bison\b", "is on", out)
+    out = re.sub(r"(?<=[a-z])\.(?=[A-Z])", ". ", out)
+    out = re.sub(r"(?<=[a-z0-9])(?=GitHub\s+trending\b)", " ", out)
     out = out.replace("——", "，").replace("--", "，").replace("—", "，")
+    out = re.sub(r"(?<=\d)，(?=\d{3}(?:\D|$))", ",", out)
     out = re.sub(r"\s+", " ", out).strip()
     out = re.sub(r"([，、：；;:,])\s*([。！？!?])", r"\2", out)
     out = re.sub(r"([。！？!?])\s*([。！？!?])+", r"\1", out)
@@ -485,6 +565,8 @@ def _normalize_caption_text(text: str) -> str:
 def _strip_caption_output_punctuation(text: str) -> str:
     """Final display text uses clean speech chunks without punctuation marks."""
     out = str(text or "")
+    out = re.sub(r"(?<=\d)[,，](?=\d{3}(?:\D|$))", "", out)
+    out = re.sub(r"(?<=[A-Za-z0-9])[，。！？、：；,!?;:]+(?=[A-Za-z0-9])", " ", out)
     out = re.sub(r"[，。！？、：；,!?;:]+", "", out)
     out = re.sub(r"(?<![A-Za-z0-9])\.|\.(?![A-Za-z0-9])", "", out)
     out = re.sub(r"[“”‘’\"'（）()《》〈〉【】\[\]]", "", out)
@@ -493,6 +575,8 @@ def _strip_caption_output_punctuation(text: str) -> str:
 
 
 def _split_caption_token(token: str) -> list[str]:
+    if token in CAPTION_PROTECTED_PHRASES and _visible_len(token) <= 14:
+        return [token]
     if " " in token and _visible_len(token) > 13:
         parts: list[str] = []
         for part in re.split(r"\s+", token.strip()):
@@ -503,10 +587,14 @@ def _split_caption_token(token: str) -> list[str]:
 
 
 def _caption_tokens(text: str) -> list[str]:
-    tokens: list[str] = []
+    raw_tokens: list[str] = []
     for tok in TOKEN_RE.findall(_normalize_caption_text(text)):
         if not tok or tok.isspace():
             continue
+        raw_tokens.append(tok)
+    raw_tokens = merge_caption_tokens(raw_tokens, protected_phrases=CAPTION_PROTECTED_PHRASES)
+    tokens: list[str] = []
+    for tok in raw_tokens:
         tokens.extend(_split_caption_token(tok))
     return tokens
 
@@ -714,6 +802,12 @@ def _should_merge_adjacent_caption(left: str, right: str, max_len: int) -> bool:
     limit = max_len + (5 if _is_ascii_caption_orphan(left) else 3)
     if _visible_len(candidate) > limit:
         return False
+    if (
+        right[:1].isascii()
+        and right[:1].isupper()
+        and (_ends_with_any(left, ("先看", "来看", "再看")) or left == "看")
+    ):
+        return True
     if _is_ascii_caption_orphan(left):
         return True
     if left[-1:] + right[:1] in CN_KEEP_TOGETHER_PAIRS:
@@ -725,6 +819,8 @@ def _should_merge_adjacent_caption(left: str, right: str, max_len: int) -> bool:
     if _visible_len(left) >= 4 and right[:1].isascii() and right[:1].isupper():
         return False
     if _starts_with_any(right, CN_BOUNDARY_STARTERS) and _visible_len(left) >= 5:
+        return False
+    if right.startswith("把") and _visible_len(candidate) > max_len + 2:
         return False
     if _starts_with_any(right, CN_WEAK_LINE_STARTERS):
         return True
@@ -754,6 +850,25 @@ def _move_leading_particle_to_previous(left: str, right: str, max_len: int) -> t
     return best
 
 
+def _move_possessive_noun_to_previous(left: str, right: str, max_len: int) -> tuple[str, str] | None:
+    """Keep mixed brand possessives readable: "Claude Code的 / 故事"."""
+    if not left or not right or not left.endswith("的"):
+        return None
+    if not any(ch.isascii() and ch.isalnum() for ch in left):
+        return None
+    if len(right) < 3 or not all("\u4e00" <= ch <= "\u9fff" for ch in right[:2]):
+        return None
+    noun_candidates = ("云成本", "基础设施", "开发者入口", "故事")
+    moved = next((noun for noun in noun_candidates if right.startswith(noun)), right[:2])
+    remain = right[2:].strip()
+    if moved != right[:2]:
+        remain = right[len(moved):].strip()
+    candidate = _concat_caption_text(left, moved)
+    if remain and _visible_len(remain) >= 3 and _visible_len(candidate) <= max_len + 3:
+        return candidate, remain
+    return None
+
+
 def _move_leading_connector_to_previous(left: str, right: str, max_len: int) -> tuple[str, str] | None:
     """Avoid starting a cue with weak connectors like "和" when it fits."""
     if not left or not right or right[:1] not in {"和", "与", "及", "或"}:
@@ -763,6 +878,31 @@ def _move_leading_connector_to_previous(left: str, right: str, max_len: int) -> 
     if trimmed_right and _visible_len(trimmed_right) >= 3 and _visible_len(moved_left) <= max_len + 2:
         return moved_left, trimmed_right
     return None
+
+
+def _move_leading_result_marker_to_previous(left: str, right: str, max_len: int) -> tuple[str, str] | None:
+    """Avoid cues that begin with "被/把" plus a result complement.
+
+    For example, keep "Google会被卡到 / 广告模式里" instead of
+    "Google会 / 被卡到广告模式里".
+    """
+    if not left or not right or right[:1] not in {"被", "把"}:
+        return None
+    tokens = _caption_tokens(right)
+    if len(tokens) < 3:
+        return None
+    best: tuple[str, str] | None = None
+    for take in range(2, min(len(tokens), 6)):
+        moved = _join_caption_tokens(tokens[:take])
+        remain = _join_caption_tokens(tokens[take:]).strip()
+        if not moved.startswith(right[0]) or not remain or _visible_len(remain) < 3:
+            continue
+        if not _ends_with_any(moved, CN_RESULT_COMPLEMENT_SUFFIXES):
+            continue
+        candidate = _concat_caption_text(left, moved)
+        if _visible_len(candidate) <= max_len + 2:
+            best = (candidate, remain)
+    return best
 
 
 def _move_leading_location_phrase_to_previous(left: str, right: str, max_len: int) -> tuple[str, str] | None:
@@ -891,7 +1031,15 @@ def _repair_bad_caption_boundaries(chunks: list[str], max_len: int) -> list[str]
             repaired[idx], repaired[idx + 1] = moved
             idx = max(0, idx - 1)
             continue
+        if moved := _move_possessive_noun_to_previous(left, right, max_len):
+            repaired[idx], repaired[idx + 1] = moved
+            idx = max(0, idx - 1)
+            continue
         if moved := _move_leading_connector_to_previous(left, right, max_len):
+            repaired[idx], repaired[idx + 1] = moved
+            idx = max(0, idx - 1)
+            continue
+        if moved := _move_leading_result_marker_to_previous(left, right, max_len):
             repaired[idx], repaired[idx + 1] = moved
             idx = max(0, idx - 1)
             continue
@@ -976,7 +1124,17 @@ def _repair_caption_event_boundaries(
             repaired[idx + 1] = (next_start, next_end, moved[1])
             idx = max(0, idx - 1)
             continue
+        if moved := _move_possessive_noun_to_previous(left, right, max_len):
+            repaired[idx] = (start, end, moved[0])
+            repaired[idx + 1] = (next_start, next_end, moved[1])
+            idx = max(0, idx - 1)
+            continue
         if moved := _move_leading_connector_to_previous(left, right, max_len):
+            repaired[idx] = (start, end, moved[0])
+            repaired[idx + 1] = (next_start, next_end, moved[1])
+            idx = max(0, idx - 1)
+            continue
+        if moved := _move_leading_result_marker_to_previous(left, right, max_len):
             repaired[idx] = (start, end, moved[0])
             repaired[idx + 1] = (next_start, next_end, moved[1])
             idx = max(0, idx - 1)
@@ -1057,6 +1215,96 @@ def _split_internal_turning_point_chunks(chunks: list[str], max_len: int) -> lis
     return out
 
 
+def _best_overlong_caption_cut(chunk: str, max_len: int) -> int | None:
+    """Find a final-pass semantic cut for chunks that are still too long."""
+    if _visible_len(chunk) <= max_len + 2:
+        return None
+    candidates: list[tuple[float, int]] = []
+
+    def add_cut(cut: int, bonus: float = 0.0) -> None:
+        if cut <= 0 or cut >= len(chunk):
+            return
+        left = chunk[:cut].strip()
+        right = chunk[cut:].strip()
+        if not left or not right:
+            return
+        left_len = _visible_len(left)
+        right_len = _visible_len(right)
+        if left_len < 3 or right_len < 3:
+            return
+        score = abs(left_len - right_len) * 0.7
+        if _is_ascii_caption_orphan(left) and right.startswith(("这次", "把")):
+            score += 5
+        if left_len > max_len + 2:
+            score += (left_len - max_len - 2) * 6
+        if right_len > max_len + 2:
+            score += (right_len - max_len - 2) * 6
+        if _starts_with_any(right, ("这次", "但是", "然后", "而不是", "不是")):
+            score -= 2.5
+        if right.startswith("把"):
+            score -= 0.8
+        if _ends_with_any(left, ("但是", "然后", "把")):
+            score += 8
+        candidates.append((score - bonus, cut))
+
+    for marker in ("这次把", "这次反复", "这次"):
+        pos = chunk.find(marker)
+        if pos > 0:
+            add_cut(pos, bonus=1.0)
+            add_cut(pos + len("这次"), bonus=0.7)
+    for starter in ("表面看", "先看", "再看", "最后记住", "关键不是热闹", "真正刺眼的是"):
+        if chunk.startswith(starter) and len(chunk) > len(starter):
+            add_cut(len(starter), bonus=2.2)
+    for marker in ("会比", "然后", "而不是", "不是", "一个", "往", "被", "把"):
+        pos = chunk.find(marker)
+        if pos > 0:
+            cut = pos + len(marker) if marker == "会比" else pos
+            add_cut(cut, bonus=0.5)
+    if not candidates:
+        return None
+    return min(candidates, key=lambda item: item[0])[1]
+
+
+def _split_overlong_caption_chunks(chunks: list[str], max_len: int) -> list[str]:
+    """Final tightening pass for text-only caption chunks.
+
+    Earlier passes protect words and phrase boundaries. This last pass only
+    touches chunks that still exceed the visual comfort limit by more than two
+    characters, and it prefers discourse boundaries like "这次 / 把 / 但是".
+    """
+    prepared = [chunk.strip() for chunk in chunks if chunk.strip()]
+    idx = 0
+    while idx < len(prepared) - 1:
+        chunk = prepared[idx]
+        nxt = prepared[idx + 1]
+        if (
+            _visible_len(chunk) > max_len + 2
+            and chunk.endswith("但是")
+            and nxt.startswith(("前面", "后面"))
+        ):
+            prepared[idx] = chunk[:-2].strip()
+            prepared[idx + 1] = "但是" + nxt
+            idx = max(0, idx - 1)
+            continue
+        idx += 1
+
+    out: list[str] = []
+    stack = list(reversed([chunk for chunk in prepared if chunk]))
+    while stack:
+        chunk = stack.pop()
+        cut = _best_overlong_caption_cut(chunk, max_len)
+        if cut is None:
+            out.append(chunk)
+            continue
+        left = chunk[:cut].strip()
+        right = chunk[cut:].strip()
+        if right:
+            stack.append(right)
+        if left:
+            stack.append(left)
+    return [chunk for chunk in out if chunk]
+
+
 def _chunk_caption_text(text: str, max_len: int = 10) -> list[str]:
     """Split captions at natural semantic boundaries before length fallback."""
     tokens = _caption_tokens(text)
@@ -1091,7 +1339,10 @@ def _chunk_caption_text(text: str, max_len: int = 10) -> list[str]:
     cleaned = _repair_orphan_caption_chunks(cleaned, max_len)
     cleaned = _repair_bad_caption_boundaries(cleaned, max_len)
     cleaned = _split_internal_turning_point_chunks(cleaned, max_len)
-    return _repair_orphan_caption_chunks(cleaned, max_len)
+    cleaned = _repair_orphan_caption_chunks(cleaned, max_len)
+    cleaned = _split_overlong_caption_chunks(cleaned, max_len)
+    cleaned = _repair_orphan_caption_chunks(cleaned, max_len)
+    return _repair_bad_caption_boundaries(cleaned, max_len)
 
 
 def _caption_duration_weights(chunks: list[str]) -> list[int]:
@@ -1151,7 +1402,46 @@ def _word_timestamp_options(state: PipiState) -> dict:
         "max_event_ms": int(cfg.get("max_event_ms") or 2200),
         "stable_ts_options": dict(cfg.get("stable_ts") or {}),
         "whisperx_options": dict(cfg.get("whisperx") or {}),
+        "funasr_options": dict(cfg.get("funasr") or {}),
     }
+
+
+def _caption_y_ratio_from_config(state: PipiState, default: float) -> float:
+    cfg = _subtitle_config(state)
+    for key in ("subtitle_y_ratio", "caption_y_ratio", "y_ratio"):
+        if key not in cfg:
+            continue
+        try:
+            return min(0.98, max(0.10, float(cfg[key])))
+        except Exception:
+            return default
+    position = str(cfg.get("position") or "").strip().lower()
+    if position in {"lower_black_bar", "bottom_bar", "bottom_black_bar"}:
+        return min(0.96, max(0.78, float(cfg.get("bottom_bar_y_ratio", 0.90))))
+    return subtitle_y_ratio(state, default)
+
+
+def _caption_alignment_from_config(state: PipiState) -> int:
+    cfg = _subtitle_config(state)
+    position = str(cfg.get("position") or "").strip().lower()
+    if position in {"lower_black_bar", "bottom_bar", "bottom_black_bar", "bottom"}:
+        return 2
+    try:
+        alignment = int(cfg.get("alignment", 5))
+    except Exception:
+        alignment = 5
+    return alignment if 1 <= alignment <= 9 else 5
+
+
+def _word_timestamp_source_from_backend(backend: str | None) -> str:
+    normalized = str(backend or "").strip().lower()
+    if normalized in {"edge_boundary", "azure_word_boundary", "tts_native"}:
+        return "tts_native"
+    if normalized in {"whisperx", "forced_alignment"}:
+        return "forced_alignment"
+    if normalized:
+        return "asr_word_timestamps"
+    return "duration_fallback"
 
 
 def _segment_visual_context(state: PipiState, segment_id: str) -> str:
@@ -1179,6 +1469,35 @@ def _join_word_text(words: list[dict]) -> str:
     return _strip_caption_output_punctuation(
         _join_caption_tokens(tokens)
     )
+
+
+def _timing_windows_are_text_compatible(
+    script_text: str,
+    timing_windows: list[tuple[int, int, str]],
+    chunks: list[str],
+) -> bool:
+    """Reject word timing windows that are too coarse for script remapping.
+
+    Real ASR backends sometimes return sentence-level spans or omit middle
+    words. Mapping authored chunks onto those windows creates believable-looking
+    but wrong subtitle timing. Prefer duration fallback in that case.
+    """
+    if not timing_windows or not chunks:
+        return False
+    normalized_script = _strip_caption_output_punctuation(script_text).replace(" ", "")
+    window_text = "".join(_strip_caption_output_punctuation(text).replace(" ", "") for *_timing, text in timing_windows)
+    if normalized_script and window_text:
+        shared = sum(1 for ch in normalized_script if ch in window_text)
+        if shared < max(3, int(len(normalized_script) * 0.38)):
+            return False
+    max_chunk_len = max((_visible_len(text) for *_timing, text in timing_windows), default=0)
+    # Sentence-level windows are useful for coarse speech span, but not for
+    # assigning sub-chunk switch points.
+    if len(timing_windows) <= len(chunks) + 1 and max_chunk_len > max(_visible_len(chunk) for chunk in chunks):
+        return False
+    if len(timing_windows) < max(2, len(chunks) // 2) and max_chunk_len > 12:
+        return False
+    return True
 
 
 def _split_word_group_by_text(group: list[dict], max_len: int) -> list[list[dict]]:
@@ -1315,6 +1634,13 @@ def _script_caption_events_from_word_timings(
     windows = [(start, end) for start, end, _text in timing_windows if end > start]
     if not windows:
         return []
+    if not _timing_windows_are_text_compatible(script_text, timing_windows, chunks):
+        return _repair_caption_event_boundaries(_split_duration_by_weights(
+            segment_start_ms,
+            segment_start_ms + segment_duration_ms,
+            chunks,
+            min_event_ms=min_event_ms,
+        ), max_len=max_len)
 
     def by_speech_span() -> list[tuple[int, int, str]]:
         return _repair_caption_event_boundaries(_split_duration_by_weights(
@@ -1339,6 +1665,8 @@ def _script_caption_events_from_word_timings(
             for start, end, text in out
         ):
             return by_speech_span()
+        if any(right[0] - left[1] > 900 for left, right in pairwise(out)):
+            return by_speech_span()
         return _repair_caption_event_boundaries(out, max_len=max_len)
 
     out: list[tuple[int, int, str]] = []
@@ -1360,18 +1688,30 @@ def _script_caption_events_from_word_timings(
                 min_event_ms=min_event_ms,
             )
         )
+    expected_text = "".join(_strip_caption_output_punctuation(chunk).replace(" ", "") for chunk in chunks)
+    actual_text = "".join(_strip_caption_output_punctuation(text).replace(" ", "") for *_timing, text in out)
+    if expected_text and actual_text != expected_text:
+        return by_speech_span()
     if any(
         _visible_len(text) >= 8 and (end - start) / max(1, _visible_len(text)) < 80
         for start, end, text in out
     ):
         return by_speech_span()
+    if any(right[0] - left[1] > 900 for left, right in pairwise(out)):
+        return by_speech_span()
     return _repair_caption_event_boundaries(out, max_len=max_len)
 
 
-def _caption_pos_override(width: int, height: int, style: str, y_ratio: float = MAIN_CAPTION_Y_RATIO) -> str:
+def _caption_pos_override(
+    width: int,
+    height: int,
+    style: str,
+    y_ratio: float = MAIN_CAPTION_Y_RATIO,
+    alignment: int = 5,
+) -> str:
     x = width // 2
     y = int(height * y_ratio)
-    return f"\\an5\\pos({x},{y})"
+    return f"\\an{alignment}\\pos({x},{y})"
 
 
 def _append_caption_event(
@@ -1385,10 +1725,11 @@ def _append_caption_event(
     width: int,
     height: int,
     y_ratio: float = MAIN_CAPTION_Y_RATIO,
+    alignment: int = 5,
 ) -> None:
     if end <= start or not text.strip():
         return
-    pos_override = _caption_pos_override(width, height, style, y_ratio=y_ratio)
+    pos_override = _caption_pos_override(width, height, style, y_ratio=y_ratio, alignment=alignment)
     pos_tag = f"{{{pos_override}}}" if pos_override else ""
     anim_tag = _bounce_in_tag(end - start)
     reset_tag = f"\\r{style}{pos_override}"
@@ -1409,6 +1750,7 @@ def _append_fallback_caption_events(
     width: int,
     height: int,
     y_ratio: float = MAIN_CAPTION_Y_RATIO,
+    alignment: int = 5,
     max_len: int = 10,
     min_event_ms: int = 420,
 ) -> None:
@@ -1429,6 +1771,7 @@ def _append_fallback_caption_events(
         _append_caption_event(
             subs, start=t, end=end, text=chunk, style=style,
             accent_ass=accent_ass, width=width, height=height, y_ratio=y_ratio,
+            alignment=alignment,
         )
         t = end
 
@@ -1446,7 +1789,8 @@ def build_ass_from_state(state: PipiState, out_path: Path) -> Path:
     subs.info["WrapStyle"] = "2"
     subs.styles.clear()
 
-    for name, style in _styles(state.brand).items():
+    subtitle_cfg = _subtitle_config(state)
+    for name, style in _styles(state.brand, subtitle_cfg).items():
         style.marginl = safe_x
         style.marginr = safe_x
         subs.styles[name] = style
@@ -1467,10 +1811,14 @@ def build_ass_from_state(state: PipiState, out_path: Path) -> Path:
     reason_counts: dict[str, int] = {}
     visual_context_counts: dict[str, int] = {}
     readability_issue_records: list[dict] = []
+    subtitle_director_issue_records: list[dict] = []
+    subtitle_director_attempt_records: list[dict] = []
+    subtitle_director_passed_segments = 0
 
     accent_hex = state.brand.get("visual_brand", {}).get("colors", {}).get("accent", "#FFD60A")
     accent_ass = _hex_to_ass(accent_hex)
-    caption_y = subtitle_y_ratio(state, MAIN_CAPTION_Y_RATIO)
+    caption_y = _caption_y_ratio_from_config(state, MAIN_CAPTION_Y_RATIO)
+    caption_alignment = _caption_alignment_from_config(state)
 
     gap_ms = int(inter_segment_gap_seconds(state) * 1000)
     cursor_ms = 0
@@ -1484,7 +1832,10 @@ def build_ass_from_state(state: PipiState, out_path: Path) -> Path:
         duration = vc.duration
         duration_ms = int(duration * 1000)
         authored_display_text = getattr(vc, "display_text", "") or vc.text or seg.text
-        subtitle_text = getattr(vc, "subtitle_text", "") or authored_display_text
+        if bool(subtitle_cfg.get("prefer_script_text")):
+            subtitle_text = seg.text or authored_display_text
+        else:
+            subtitle_text = getattr(vc, "subtitle_text", "") or authored_display_text
         tts_text = getattr(vc, "tts_text", "") or subtitle_text
         if tts_text != subtitle_text:
             tts_display_mismatch_segments += 1
@@ -1501,6 +1852,8 @@ def build_ass_from_state(state: PipiState, out_path: Path) -> Path:
             if vc.word_timestamps:
                 words = [dict(word) for word in vc.word_timestamps]
                 cached_word_segments += 1
+                if not vc.word_timestamp_source:
+                    vc.word_timestamp_source = _word_timestamp_source_from_backend(vc.alignment_backend or "cached")
             else:
                 align_language = _alignment_language_for_clip(vc, whisper_options["language"])
                 words = _word_timestamps_whisper(
@@ -1514,9 +1867,12 @@ def build_ass_from_state(state: PipiState, out_path: Path) -> Path:
                     fallback_backend=whisper_options["fallback_backend"],
                     stable_ts_options=whisper_options["stable_ts_options"],
                     whisperx_options=whisper_options["whisperx_options"],
+                    funasr_options=whisper_options["funasr_options"],
                 )
                 if words:
                     vc.word_timestamps = [dict(word) for word in words]
+                    vc.alignment_backend = str(getattr(_word_timestamps_whisper, "last_backend", "") or whisper_options["backend"])
+                    vc.word_timestamp_source = _word_timestamp_source_from_backend(vc.alignment_backend)
 
         usable_words = False
         if words:
@@ -1527,7 +1883,7 @@ def build_ass_from_state(state: PipiState, out_path: Path) -> Path:
 
         visual_context = _segment_visual_context(state, seg.seg_id)
         visual_context_counts[visual_context] = visual_context_counts.get(visual_context, 0) + 1
-        cues = segment_subtitles(
+        director_result = build_subtitle_cues(
             script_text=subtitle_text,
             word_timestamps=words if usable_words else [],
             segment_start_ms=cursor_ms,
@@ -1535,6 +1891,13 @@ def build_ass_from_state(state: PipiState, out_path: Path) -> Path:
             config=segmenter_config,
             visual_context=visual_context,  # type: ignore[arg-type]
         )
+        cues = director_result.cues
+        if director_result.passed:
+            subtitle_director_passed_segments += 1
+        for attempt in director_result.attempt_dicts():
+            subtitle_director_attempt_records.append({"segment_id": seg.seg_id, **attempt})
+        for issue in director_result.issue_dicts():
+            subtitle_director_issue_records.append({"segment_id": seg.seg_id, **issue})
         if usable_words and any("word_timestamps" in cue.reason for cue in cues):
             word_segments += 1
         else:
@@ -1545,10 +1908,16 @@ def build_ass_from_state(state: PipiState, out_path: Path) -> Path:
             _append_caption_event(
                 subs, start=cue.start_ms, end=cue.end_ms, text=cue.text, style=style,
                 accent_ass=accent_ass, width=width, height=height, y_ratio=caption_y,
+                alignment=caption_alignment,
             )
         readability_issue_records.extend(segmenter_readability_issues(cues, segmenter_config))
 
         cursor_ms += duration_ms + trailing_gap_ms
+
+    refreshed_action_units = refresh_script_action_units(state, stage="subtitle", add_decision=False)
+    action_unit_source_counts: dict[str, int] = {}
+    for unit in refreshed_action_units:
+        action_unit_source_counts[unit.timing_source] = action_unit_source_counts.get(unit.timing_source, 0) + 1
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     subs.save(str(out_path), format_="ass")
@@ -1567,10 +1936,16 @@ def build_ass_from_state(state: PipiState, out_path: Path) -> Path:
             "visual_context_counts": visual_context_counts,
             "readability_issue_count": len(readability_issue_records),
             "readability_issues_sample": readability_issue_records[:6],
+            "subtitle_director_passed_segments": subtitle_director_passed_segments,
+            "subtitle_director_hard_issue_count": len(subtitle_director_issue_records),
+            "subtitle_director_issues_sample": subtitle_director_issue_records[:6],
+            "subtitle_director_attempts_sample": subtitle_director_attempt_records[:8],
             "tts_display_mismatch_segments": tts_display_mismatch_segments,
             "alignment_backend_requested": whisper_options["backend"] if use_whisper else None,
             "alignment_backend_used": getattr(_word_timestamps_whisper, "last_backend", "") if use_whisper else None,
             "alignment_attempts": getattr(_word_timestamps_whisper, "last_attempts", [])[:6] if use_whisper else [],
+            "action_units": len(refreshed_action_units),
+            "action_unit_timing_sources": action_unit_source_counts,
         },
         rationale="字幕导演先按词级时间戳、停顿、保护词和画面类型切 cue；ASS 层只负责样式和位置。",
         confidence=0.85 if word_segments else 0.45,
